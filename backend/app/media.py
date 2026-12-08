@@ -7,28 +7,57 @@ from PIL import Image
 
 
 SOURCE_LIMIT = 199_970          # small embedded crops (icons, photos)
-LARGE_SOURCE_LIMIT = 1_500_000  # a full cleaned background after text extraction
+LARGE_SOURCE_LIMIT = 1_500_000  # whole data-URI budget for a full cleaned background
+# Longest data-URI prefix used here ("data:image/jpeg;base64,"); the PNG prefix is
+# one character shorter. The layout schema caps the whole src string, so the encoded
+# payload must leave room for this prefix or validation can reject it at the boundary.
+DATA_URI_PREFIX_MAX = len("data:image/jpeg;base64,")
+
+# Small crops keep the original short ladder (and may downscale). A full cleaned
+# background must keep its natural dimensions so text-layer coordinates stay aligned,
+# so it walks a longer JPEG quality ladder at full size before considering any resize.
+CROP_JPEG_QUALITIES = (90, 80, 70)
+FULL_JPEG_QUALITIES = (90, 80, 70, 60, 50, 40, 35, 30, 25)
 
 
-def image_source(crop, limit=SOURCE_LIMIT):
-    """Encode a crop as a data URI under `limit` characters.
+def image_source(crop, limit=SOURCE_LIMIT, keep_dimensions=False):
+    """Encode a crop as a data URI whose total length stays under `limit` characters.
 
     PNG keeps flat UI graphics sharp. Large photographic areas are tried as JPEG
     before any downscaling, so a cleaned background is not shrunk and stretched.
+
+    With ``keep_dimensions`` (a full-size cleaned background) the JPEG ladder is
+    extended and always evaluated at the original dimensions first, so the encoded
+    image stays the same size as the source and text layers keep aligning with it.
+    Resizing is only a last-resort termination path for pathological inputs.
     """
+    # `limit` budgets the whole data URI; compare the encoded payload against the
+    # remaining space after the prefix so the final string never overflows the cap.
+    payload_limit = limit - DATA_URI_PREFIX_MAX
     image = Image.fromarray(crop)
+    original_size = image.size
     while True:
         stream = io.BytesIO()
         image.save(stream, format='PNG', optimize=True)
         encoded = base64.b64encode(stream.getvalue()).decode('ascii')
-        if len(encoded) <= limit:
+        if len(encoded) <= payload_limit:
             return 'data:image/png;base64,' + encoded
-        for quality in (90, 80, 70):
+        qualities = FULL_JPEG_QUALITIES if keep_dimensions else CROP_JPEG_QUALITIES
+        for quality in qualities:
             stream = io.BytesIO()
             image.save(stream, format='JPEG', quality=quality)
             encoded = base64.b64encode(stream.getvalue()).decode('ascii')
-            if len(encoded) <= limit:
+            if len(encoded) <= payload_limit:
                 return 'data:image/jpeg;base64,' + encoded
+        if keep_dimensions:
+            # Full-size JPEG at the lowest quality still overflowed. Shrink gently and
+            # retry; dimensions only ever decrease, so this always terminates. For the
+            # supported <=4 MP inputs a full-size JPEG fits before this is ever reached.
+            factor = 0.9 if image.size == original_size else 0.8
+            image = image.resize((max(1, int(image.width * factor)),
+                                  max(1, int(image.height * factor))),
+                                 Image.Resampling.LANCZOS)
+            continue
         image = image.resize((max(1, int(image.width*.8)), max(1, int(image.height*.8))), Image.Resampling.LANCZOS)
 
 

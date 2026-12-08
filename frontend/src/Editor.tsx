@@ -525,7 +525,7 @@ export default function Editor({project}: {project: Project}) {
               </div>
               {tab === 'style'
                 ? <StyleTab layout={draft} element={chosen} dark={result?.dark?.elements[chosen.id]} onChange={patch => change(patch)} onApplyToSimilar={applyToSimilar} onRetype={type => setType([chosen.id], type)}>
-                  {chosen.type === 'image' && chosen.src && <ImageTextExtraction key={chosen.id + chosen.src.length} image={chosen} onApply={patch => {
+                  {chosen.type === 'image' && chosen.src && <ImageTextExtraction key={chosen.id + '|' + chosen.src} image={chosen} onApply={patch => {
                     if (draft.elements.length + patch.elements.length - 1 > MAX_ELEMENTS) { notify('Too many elements. Remove some layers first.'); return; }
                     const sx = chosen.width / patch.viewport.width, sy = chosen.height / patch.viewport.height;
                     const texts = patch.elements.filter(e => e.type === 'text').map(e => ({...e, id: 'text-' + crypto.randomUUID(), x: chosen.x + e.x * sx, y: chosen.y + e.y * sy, width: e.width * sx, height: e.height * sy, font_size: (e.font_size ?? 16) * Math.min(sx, sy), parent_id: chosen.id}));

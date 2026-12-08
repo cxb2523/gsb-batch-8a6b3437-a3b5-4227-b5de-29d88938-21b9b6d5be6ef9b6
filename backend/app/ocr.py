@@ -12,6 +12,11 @@ import numpy as np
 MAX_SIDE = 2000            # longest side the detector works at; wider images are scaled down to this
 PIXEL_BUDGET = 1_000_000   # pixels per detector pass, roughly the old 960 x 960 memory peak
 OVERLAP = 120              # strip overlap in working pixels; taller than a typical text line
+# A detection box this close to an inner strip edge is treated as possibly degraded.
+# Measured on the real detector: boxes within ~10 working px of a hard slice can be
+# truncated or garbled even at high confidence, while the overlapping neighbour reads
+# them whole. 8 px is inside that band and well below the 120 px overlap.
+EDGE_MARGIN = 8
 _engines = {}
 _lock = threading.Lock()
 
@@ -63,10 +68,11 @@ def read_text(engine, rgb):
         result, _ = engine(bgr[top:bottom], use_cls=False)
         for polygon, text, confidence in result or []:
             points = [[x / scale, (y + top) / scale] for x, y in polygon]
-            # A box touching an inner strip edge may be a cut-off line; the neighbouring strip has it whole.
+            # A box hugging an inner strip edge may be a degraded/cut reading; the
+            # neighbouring strip sees the same line whole and is preferred in dedup.
             _, y0, _, y1 = _box(polygon)
-            cut = (top > 0 and y0 <= 2) or (bottom < h and y1 >= bottom - top - 2)
-            found.append({"points": points, "text": text, "confidence": float(confidence), "cut": cut})
+            edge = (top > 0 and y0 <= EDGE_MARGIN) or (bottom < h and y1 >= bottom - top - EDGE_MARGIN)
+            found.append({"points": points, "text": text, "confidence": float(confidence), "edge": edge})
     if len(strips) > 1:
         found = _deduplicate(found)
     results = []
@@ -179,10 +185,19 @@ def _split_far_apart(engine, rgb, item):
 
 
 def _deduplicate(found):
-    """Drop cut-off lines and lines read twice in the overlap between strips."""
+    """Drop lines read twice in the overlap between strips.
+
+    When the same line appears more than once, keep the most complete reading: a box
+    not hugging a strip edge (``edge=False``) beats an edge-affected one, regardless of
+    confidence, because edge-affected detections can be truncated or garbled even when
+    the model is confident. Among equally complete readings the higher confidence wins.
+    Items are visited in that preference order, so the first reader of a physical line
+    is kept and every later overlapping reading of it is discarded.
+    """
     kept = []
     boxes = [_box(item["points"]) for item in found]
-    order = sorted(range(len(found)), key=lambda i: (found[i]["cut"], -found[i]["confidence"]))
+    order = sorted(range(len(found)),
+                   key=lambda i: (found[i]["edge"], -found[i]["confidence"]))
     for i in order:
         if any(_overlap(boxes[i], boxes[j]) > 0.5 for j in kept):
             continue

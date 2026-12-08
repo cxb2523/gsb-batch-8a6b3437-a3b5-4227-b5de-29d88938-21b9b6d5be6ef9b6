@@ -36,4 +36,4 @@ def extract_text(payload):
         raise ValueError('No confident text found in this image. Try a larger or clearer image.')
     mask=cv2.dilate(mask,np.ones((3,3),np.uint8))
     cleaned=cv2.inpaint(rgb,mask,3,cv2.INPAINT_TELEA)
-    return {'version':1,'viewport':{'width':w,'height':h},'background':'#ffffff','elements':[{'id':'cleaned-image','type':'image','x':0,'y':0,'width':w,'height':h,'src':image_source(cleaned,limit=LARGE_SOURCE_LIMIT)},*texts],'limitations':['Text removal uses classical inpainting and may leave artifacts on detailed backgrounds.','OCR and font matching are estimates. Review the preview before applying.']}
+    return {'version':1,'viewport':{'width':w,'height':h},'background':'#ffffff','elements':[{'id':'cleaned-image','type':'image','x':0,'y':0,'width':w,'height':h,'src':image_source(cleaned,limit=LARGE_SOURCE_LIMIT,keep_dimensions=True)},*texts],'limitations':['Text removal uses classical inpainting and may leave artifacts on detailed backgrounds.','OCR and font matching are estimates. Review the preview before applying.']}
