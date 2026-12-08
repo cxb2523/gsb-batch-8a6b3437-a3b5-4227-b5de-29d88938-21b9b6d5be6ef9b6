@@ -14,6 +14,9 @@ docs/_build
 /logs/**/*
 *.log
 
+# Image pipeline test artifacts (datasets, outputs, locks)
+/_pipeline_runs/
+
 # Dev logs
 npm-debug.log*
 yarn-debug.log*
