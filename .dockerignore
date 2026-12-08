@@ -1,0 +1,10 @@
+.DS_Store
+.venv
+__pycache__
+node_modules
+dist
+/workflow
+/.github
+/docs
+/tests
+Dockerfile

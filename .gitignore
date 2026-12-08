@@ -1,0 +1,41 @@
+# Python
+.venv
+__pycache__
+.python-version
+
+# Docs
+docs/_build
+
+# Config, Inputs, Outputs
+*.jsonl
+/workflow
+/media
+/tests/outputs/**/*
+/logs/**/*
+*.log
+
+# Dev logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Build and dependencies
+node_modules
+dist
+dist-ssr
+*.local
+graphbook/beta/server/static/*
+!graphbook/beta/server/static/.gitkeep
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
