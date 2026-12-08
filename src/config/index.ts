@@ -28,6 +28,8 @@ const env = cleanEnv(process.env, {
   CACHE_MAX_ITEMS: num({ default: 5000 }),
   CACHE_MAX_SIZE: num({ default: 100 * 1024 * 1024 }), // 100MB
   CACHE_TTL: num({ default: 60 * 60 * 1000 }), // 1 hour
+  ENABLE_DEBUG_ENDPOINTS: str({ default: 'false' }),
+  FETCH_TIMEOUT_MS: num({ default: 10_000 }),
   LOG_DIR: str({ default: './logs' }),
   LOG_FORMAT: str({ default: 'combined' }),
   NODE_ENV: str({ default: 'development' }),
@@ -36,11 +38,12 @@ const env = cleanEnv(process.env, {
   TRUST_PROXY: str<string>({ default: '1' }),
   USER_AGENT: str<string>({ default: 'WhatsApp/2.2214.12 N' }),
 });
-
 export const {
   CACHE_MAX_ITEMS,
   CACHE_MAX_SIZE,
   CACHE_TTL,
+  ENABLE_DEBUG_ENDPOINTS,
+  FETCH_TIMEOUT_MS,
   LOG_DIR,
   LOG_FORMAT,
   NODE_ENV,

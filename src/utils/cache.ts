@@ -31,3 +31,49 @@ export const cache = new LRUCache<string, string | object | Buffer>({
   allowStale: false,
   updateAgeOnGet: false,
 });
+
+/**
+ * Promises for upstream fetches that are currently in flight. Concurrent
+ * requests for the same cache key share a single promise, so the upstream is
+ * contacted at most once per key.
+ *
+ * Rejected promises are removed (and never written into the LRU cache), so a
+ * later retry performs a fresh fetch.
+ */
+const inFlight = new Map<string, Promise<unknown>>();
+
+/**
+ * Returns the cached value for `key` or runs `producer` once. All concurrent
+ * callers for the same key wait on the same producer promise.
+ *
+ * On success the value is cached (subject to the LRU/TTL policy). On failure
+ * nothing is cached and every waiting caller receives the same rejection.
+ */
+export function getOrFetch<T>(
+  key: string,
+  producer: () => Promise<T>
+): Promise<T> {
+  const cached = cache.get(key);
+  if (cached !== undefined) {
+    return Promise.resolve(cached as T);
+  }
+
+  const pending = inFlight.get(key);
+  if (pending) {
+    return pending as Promise<T>;
+  }
+
+  const promise = (async () => {
+    try {
+      const value = await producer();
+      cache.set(key, value as unknown as string | object | Buffer);
+      return value;
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+
+  inFlight.set(key, promise);
+
+  return promise;
+}

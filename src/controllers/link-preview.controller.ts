@@ -16,7 +16,6 @@
 
 import { Response } from 'express';
 import { decode } from 'html-entities';
-import getMetaData from 'metadata-scraper';
 import fetch from 'node-fetch';
 import {
   Controller,
@@ -25,12 +24,12 @@ import {
   QueryParam,
   Res,
 } from 'routing-controllers';
-import { PassThrough } from 'stream';
 
-import { USER_AGENT } from '../config';
+import { ENABLE_DEBUG_ENDPOINTS, USER_AGENT } from '../config';
 import { HttpException } from '../exceptions/HttpException';
-import { cache } from '../utils/cache';
-import { encodeToPng } from '../utils/encodeToPng';
+import { cache, getOrFetch } from '../utils/cache';
+import { decodeFromPng, encodeToPng } from '../utils/encodeToPng';
+import { scrapeMetadata } from '../utils/scrapeMetadata';
 
 interface LinkPreviewData {
   url: string;
@@ -48,47 +47,54 @@ export class LinkPreviewController {
   protected async fetchLinkPreviewData(
     url: string,
     acceptLanguage?: string
-  ): Promise<LinkPreviewData | null> {
-    acceptLanguage = acceptLanguage || 'en-US,en';
-
-    const key = `${url} - ${acceptLanguage}`;
-
-    if (cache.has(key)) {
-      return (cache.get(key) as LinkPreviewData | undefined) || null;
+  ): Promise<LinkPreviewData> {
+    if (!url) {
+      throw new HttpException(400, 'Query parameter "url" is required');
     }
 
-    const preview = await getMetaData({
-      url,
-      lang: acceptLanguage,
-      ua: USER_AGENT,
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      throw new HttpException(400, `Invalid URL: "${url}"`);
+    }
+
+    if (!/^https?:$/.test(parsedUrl.protocol)) {
+      throw new HttpException(
+        400,
+        `Unsupported URL protocol: "${parsedUrl.protocol}"`
+      );
+    }
+
+    const language = acceptLanguage || 'en-US,en';
+
+    const key = `${url} - ${language}`;
+
+    // Concurrent callers for the same key share one upstream fetch. Failures
+    // reject every waiter and are never written into the cache.
+    return getOrFetch<LinkPreviewData>(key, async () => {
+      const preview = await scrapeMetadata(url, language);
+
+      if (!preview || !preview.title) {
+        throw new HttpException(404, `Preview link not found for "${url}"`);
+      }
+
+      const title = preview.title ? decode(preview.title) : preview.title;
+      const description = preview.description
+        ? decode(preview.description)
+        : preview.description;
+
+      return {
+        url: preview.url || url,
+        originalUrl: url,
+        title,
+        description,
+        mediaType: preview.type || 'website',
+        contentType: preview.contentType || 'text/html',
+        image: preview.image || preview.icon,
+        icon: preview.icon,
+      };
     });
-
-    if (!preview || !('title' in preview)) {
-      return null;
-    }
-
-    if (preview.title) {
-      preview.title = decode(preview.title);
-    }
-
-    if (preview.description) {
-      preview.description = decode(preview.description);
-    }
-
-    const result = {
-      url: preview.url!,
-      originalUrl: url,
-      title: preview.title!,
-      description: preview.description,
-      mediaType: preview.type!,
-      contentType: (preview.contentType as string) || 'text/html',
-      image: preview.image || preview.icon,
-      icon: preview.icon,
-    };
-
-    cache.set(key, result);
-
-    return result;
   }
 
   @Get('/fetch-data.json')
@@ -96,31 +102,12 @@ export class LinkPreviewController {
     @QueryParam('url') url: string,
     @HeaderParam('Accept-Language') acceptLanguage?: string
   ) {
-    try {
-      const preview = await this.fetchLinkPreviewData(url, acceptLanguage);
+    const preview = await this.fetchLinkPreviewData(url, acceptLanguage);
 
-      if (!preview) {
-        return {
-          status: 404,
-          message: `Preview link not found for "${url}"`,
-          error: true,
-        };
-      }
-
-      return {
-        status: 200,
-        ...preview,
-      };
-    } catch (error: any) {
-      const status: number = error.status || 500;
-      const message: string = error.message || 'Something went wrong';
-
-      return {
-        status,
-        message,
-        error: true,
-      };
-    }
+    return {
+      status: 200,
+      ...preview,
+    };
   }
 
   @Get('/fetch-data.png')
@@ -129,18 +116,79 @@ export class LinkPreviewController {
     @Res() response: Response,
     @HeaderParam('Accept-Language') acceptLanguage?: string
   ) {
-    const preview = await this.fetchJson(url, acceptLanguage);
+    // Any failure throws before the response is touched, so the error
+    // middleware answers with a non-200 status and a JSON error body instead
+    // of an image carrying error content.
+    const preview = await this.fetchLinkPreviewData(url, acceptLanguage);
 
-    const buffer = encodeToPng(JSON.stringify(preview));
-
-    const readStream = new PassThrough();
-
-    readStream.end(buffer);
+    const buffer = encodeToPng(JSON.stringify({ status: 200, ...preview }));
 
     response.setHeader('Content-Type', 'image/png');
     response.setHeader('Content-Length', buffer.length);
 
-    return readStream.pipe(response);
+    return response.send(buffer);
+  }
+
+  @Get('/debug/roundtrip')
+  async debugRoundtrip(
+    @QueryParam('url') url: string,
+    @HeaderParam('Accept-Language') acceptLanguage?: string
+  ) {
+    if (ENABLE_DEBUG_ENDPOINTS !== 'true') {
+      throw new HttpException(404, 'Not found');
+    }
+
+    const preview = await this.fetchLinkPreviewData(url, acceptLanguage);
+    const json = JSON.stringify({ status: 200, ...preview });
+    const png = encodeToPng(json);
+    const decoded = decodeFromPng(png).toString('utf8');
+
+    return {
+      status: 200,
+      jsonLength: Buffer.byteLength(json, 'utf8'),
+      pngBytes: png.length,
+      decoded,
+      roundtripExact: decoded === json,
+    };
+  }
+
+  @Get('/debug/cache')
+  debugCache() {
+    if (ENABLE_DEBUG_ENDPOINTS !== 'true') {
+      throw new HttpException(404, 'Not found');
+    }
+
+    return {
+      status: 200,
+      itemCount: cache.size,
+      calculatedSize: cache.calculatedSize,
+      maxItems: cache.max,
+      maxSize: cache.maxSize,
+      ttlMs: cache.ttl,
+    };
+  }
+
+  @Get('/debug/memory')
+  debugMemory() {
+    if (ENABLE_DEBUG_ENDPOINTS !== 'true') {
+      throw new HttpException(404, 'Not found');
+    }
+
+    if (global.gc) {
+      global.gc();
+    }
+
+    const usage = process.memoryUsage();
+
+    return {
+      status: 200,
+      rss: usage.rss,
+      heapUsed: usage.heapUsed,
+      heapTotal: usage.heapTotal,
+      external: usage.external,
+      arrayBuffers: usage.arrayBuffers,
+      gcAvailable: Boolean(global.gc),
+    };
   }
 
   @Get('/download-image')

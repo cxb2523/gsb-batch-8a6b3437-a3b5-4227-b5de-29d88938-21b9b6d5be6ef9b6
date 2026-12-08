@@ -26,6 +26,10 @@ For operators who need the companion link-preview service used by browser integr
 ## Features
 
 - Fetch link metadata and encode preview data as PNG.
+- Byte-exact PNG payload: any-length content is fully contained and decoded back to the original bytes with no truncation, misalignment or significant padding. The image is a compact near-square that grows as a fixed-width strip for large payloads.
+- Deterministic encoding: the same link and language returns byte-identical pixels while the cache entry is valid; after TTL expiry the entry is refetched and replaced, never served stale.
+- Request coalescing: concurrent requests for the same link and language trigger a single upstream fetch; all callers wait on the same result.
+- Bounded failure handling: upstream errors and timeouts return an explicit non-200 JSON error (never an image carrying error content), waiters are all rejected, failures are not cached, and a retry refetches.
 - Configurable cache, CORS origin, logging and generated Swagger UI.
 
 ## Getting started
@@ -44,7 +48,11 @@ In another terminal, `curl http://localhost:8000/status` returns `OK`. Open `htt
 
 ## Configuration
 
-Environment variables include `PORT` (8000), `ORIGIN`, `CACHE_MAX_ITEMS`, `CACHE_MAX_SIZE`, `CACHE_TTL`, `TRUST_PROXY`, `USER_AGENT`, `LOG_DIR` and `LOG_FORMAT`. See [src/config/index.ts](src/config/index.ts) for defaults and `.env` loading. Configure allowed callers and review URL-fetching exposure before making the service public.
+Environment variables include `PORT` (8000), `ORIGIN`, `CACHE_MAX_ITEMS`, `CACHE_MAX_SIZE`, `CACHE_TTL` (milliseconds), `FETCH_TIMEOUT_MS` (per-request upstream timeout, default 10000), `ENABLE_DEBUG_ENDPOINTS` (`true` to expose `/v1/link-preview/debug/roundtrip`, `/debug/cache` and `/debug/memory`; disabled by default), `TRUST_PROXY`, `USER_AGENT`, `LOG_DIR` and `LOG_FORMAT`. See [src/config/index.ts](src/config/index.ts) for defaults and `.env` loading. Configure allowed callers and review URL-fetching exposure before making the service public.
+
+### PNG payload format and readback
+
+`GET /v1/link-preview/fetch-data.png?url=<encoded url>` returns `200 image/png` only on success. The first three RGBA pixels hold a 12-byte header (a type byte and an 8-byte big-endian payload length); every subsequent pixel stores three payload bytes in its RGB channels. A matching decoder lives in [src/utils/encodeToPng.ts](src/utils/encodeToPng.ts) (`decodeFromPng`), so callers can reconstruct the exact preview JSON byte-for-byte. On any upstream failure the endpoint instead returns a non-200 status with a JSON body (`{ status, message, error: true }`), allowing callers to distinguish failure from a valid preview by either status code or content type.
 
 ## Documentation
 

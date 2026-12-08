@@ -14,66 +14,134 @@
  * limitations under the License.
  */
 
-import { toPng } from '@rgba-image/png';
+import { PNG } from 'pngjs';
 
-export function encodeToPng(content: ArrayBufferView | string) {
-  if (typeof content === 'string') {
-    content = Buffer.from(content);
+/**
+ * Maximum image width. Small payloads keep a compact (near-square) size; once
+ * the content no longer fits at this width, the height keeps growing instead,
+ * so the image becomes a vertical strip. Unused area is always bounded by one
+ * row plus one pixel, instead of up to ~2x the payload for a purely square
+ * layout.
+ */
+export const PNG_MAX_WIDTH = 256;
+
+/**
+ * Header occupies the first 3 RGBA pixels (12 bytes):
+ *  - 1 byte: payload type/version (currently always 0)
+ *  - 8 bytes: payload length, big-endian uint64
+ *  - 3 bytes: reserved (always 0)
+ * The payload itself is stored 3 bytes per pixel in the RGB channels.
+ */
+const HEADER_SIZE = 12;
+
+function buildPng(input: Buffer) {
+  const length = input.length;
+  const totalPixels = Math.ceil((HEADER_SIZE + length) / 3);
+
+  // Compact near-square size for small payloads, capped width for large ones.
+  const width = Math.min(
+    PNG_MAX_WIDTH,
+    Math.max(1, Math.ceil(Math.sqrt(totalPixels)))
+  );
+  const bytesPerRow = width * 3;
+  const height = Math.max(1, Math.ceil((HEADER_SIZE + length) / bytesPerRow));
+
+  const png = new PNG({ width, height });
+  const data = png.data;
+
+  // Every pixel is fully opaque. Fill alpha first so padding pixels never
+  // end up transparent.
+  const pixelCount = width * height;
+  for (let p = 0; p < pixelCount; p++) {
+    data[p * 4 + 3] = 255;
   }
 
-  const arrayData = new Uint8Array(
-    content.buffer,
-    content.byteOffset,
-    content.byteLength
-  );
+  // Header: type byte + 8 byte length, spread over the RGB channels of the
+  // first three pixels (alpha stays 255).
+  const sizeBuf = Buffer.alloc(8);
+  sizeBuf.writeBigUInt64BE(BigInt(length));
 
-  // Set image size
-  const headerSize = 12;
-  const length = arrayData.length;
-  const width = Math.ceil(Math.sqrt((length + headerSize) / 3));
-  const height = width;
+  data[0] = 0; // type / version
+  data[1] = sizeBuf[0];
+  data[2] = sizeBuf[1];
+  data[4] = sizeBuf[2];
+  data[5] = sizeBuf[3];
+  data[6] = sizeBuf[4];
+  data[8] = sizeBuf[5];
+  data[9] = sizeBuf[6];
+  data[10] = sizeBuf[7];
 
-  // Create a image data
-  const data = new Uint8ClampedArray(width * height * 4);
-
-  // 1 byte for type or future use
-  // 8 bytes for size;
-  // first 3 pixels for length
-
-  const bufSize = Buffer.alloc(8);
-  bufSize.writeBigUInt64BE(BigInt(length));
-
-  data[0] = 0; //red
-  data[1] = bufSize[0]; //green
-  data[2] = bufSize[1]; //blue
-  data[3] = 255; //alfa
-  data[4] = bufSize[2]; //red
-  data[5] = bufSize[3]; //green
-  data[6] = bufSize[4]; //blue
-  data[7] = 255; //alfa
-  data[8] = bufSize[5]; //red
-  data[9] = bufSize[6]; //green
-  data[10] = bufSize[7]; //blue
-  data[11] = 255; //alfa
-
+  // Payload: 3 bytes per pixel, RGB channels only.
   let i = 0;
-  let o = headerSize;
+  let o = HEADER_SIZE;
   while (i < length) {
-    data[o] = arrayData[i] || 0; //red
-    data[o + 1] = arrayData[i + 1] || 0; //green
-    data[o + 2] = arrayData[i + 2] || 0; //blue
-    data[o + 3] = 255; //alfa
+    data[o] = input[i];
+    data[o + 1] = i + 1 < length ? input[i + 1] : 0;
+    data[o + 2] = i + 2 < length ? input[i + 2] : 0;
 
     i += 3;
     o += 4;
   }
 
-  const encodedPng = toPng({
-    data,
-    height,
-    width,
-    colorSpace: 'srgb',
-  } as any);
+  return png;
+}
 
-  return encodedPng;
+export function encodeToPng(content: ArrayBufferView | string): Buffer {
+  let input: Buffer;
+  if (typeof content === 'string') {
+    input = Buffer.from(content, 'utf8');
+  } else {
+    input = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+  }
+
+  const png = buildPng(input);
+
+  // pngjs writes only IHDR/IDAT/IEND (no timestamp or other random chunks),
+  // so identical input always produces byte-identical output.
+  return PNG.sync.write(png);
+}
+
+export function decodeFromPng(image: Buffer): Buffer {
+  const png = PNG.sync.read(image);
+  const data = png.data;
+
+  if (data.length < HEADER_SIZE) {
+    throw new Error('Invalid PNG payload: image is smaller than the header');
+  }
+
+  const type = data[0];
+  if (type !== 0) {
+    throw new Error(`Unsupported PNG payload type: ${type}`);
+  }
+
+  const sizeBytes = Buffer.from([
+    data[1],
+    data[2],
+    data[4],
+    data[5],
+    data[6],
+    data[8],
+    data[9],
+    data[10],
+  ]);
+  const length = Number(sizeBytes.readBigUInt64BE(0));
+
+  const capacity = png.width * png.height * 3 - HEADER_SIZE;
+  if (length > capacity) {
+    throw new Error(
+      `Invalid PNG payload: declared length ${length} exceeds capacity ${capacity}`
+    );
+  }
+
+  const output = Buffer.allocUnsafe(length);
+  let i = 0;
+  let o = HEADER_SIZE;
+  while (i < length) {
+    const chunk = Math.min(3, length - i);
+    data.copy(output, i, o, o + chunk);
+    i += chunk;
+    o += 4;
+  }
+
+  return output;
 }

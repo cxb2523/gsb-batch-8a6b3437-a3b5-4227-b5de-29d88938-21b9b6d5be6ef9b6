@@ -44,7 +44,11 @@ Em outro terminal, `curl http://localhost:8000/status` retorna `OK`. Abra `http:
 
 ## Configuração
 
-As variáveis incluem `PORT` (8000), `ORIGIN`, `CACHE_MAX_ITEMS`, `CACHE_MAX_SIZE`, `CACHE_TTL`, `TRUST_PROXY`, `USER_AGENT`, `LOG_DIR` e `LOG_FORMAT`. Consulte os valores padrão e o carregamento de `.env` em [src/config/index.ts](src/config/index.ts). Configure os clientes permitidos e revise a exposição de consultas a URLs antes de tornar o serviço público.
+As variáveis incluem `PORT` (8000), `ORIGIN`, `CACHE_MAX_ITEMS`, `CACHE_MAX_SIZE`, `CACHE_TTL` (milissegundos), `FETCH_TIMEOUT_MS` (tempo limite por requisição ao upstream, padrão 10000), `ENABLE_DEBUG_ENDPOINTS` (`true` expõe `/v1/link-preview/debug/roundtrip`, `/debug/cache` e `/debug/memory`; desabilitado por padrão), `TRUST_PROXY`, `USER_AGENT`, `LOG_DIR` e `LOG_FORMAT`. Consulte os valores padrão e o carregamento de `.env` em [src/config/index.ts](src/config/index.ts). Configure os clientes permitidos e revise a exposição de consultas a URLs antes de tornar o serviço público.
+
+### Formato do payload PNG e leitura de volta
+
+`GET /v1/link-preview/fetch-data.png?url=<url codificada>` retorna `200 image/png` apenas em caso de sucesso. Os primeiros três pixels RGBA contêm um cabeçalho de 12 bytes (um byte de tipo e um comprimento de payload de 8 bytes big-endian); cada pixel subsequente armazena três bytes do payload nos canais RGB. Um decodificador correspondente está em [src/utils/encodeToPng.ts](src/utils/encodeToPng.ts) (`decodeFromPng`), permitindo reconstruir o JSON de preview exato, byte a byte. Em qualquer falha do upstream o endpoint retorna um status não-200 com corpo JSON (`{ status, message, error: true }`), de forma que o chamador distingue falha de preview válido pelo status ou pelo tipo de conteúdo. O conteúdo de qualquer tamanho é acomodado por inteiro, a codificação é determinística dentro da validade do cache, requisições concorrentes para o mesmo link compartilham uma única busca, e falhas não são armazenadas em cache.
 
 ## Documentação
 
