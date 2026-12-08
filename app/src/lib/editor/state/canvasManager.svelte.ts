@@ -11,6 +11,8 @@ import {
   type Point2D,
 } from "#lib/util/canvasBounds.ts";
 import { blockBounds, newId, pruneBlockCaches, scaleBlock, type StrokeBlock } from "../blocks";
+import { sessionAssets } from "../assets";
+import { pruneImages } from "../render/images";
 import {
   ENDLESS_GROW_MARGIN,
   isEndless,
@@ -513,14 +515,28 @@ class CanvasManager {
    * Drops cached outlines/bounds for blocks that no longer exist anywhere:
    * in any page of any open tab. (Scoping this to the active page used to
    * throw away the cache of every other page and tab on each undo.)
+   *
+   * Decoded images get the same treatment: the bitmaps of assets no page
+   * references are released, so a long session cannot keep them alive once
+   * their block is gone, and leaving a page lets its images go.
    */
   cleanCache() {
     const live = new Set<string>();
-    for (const tab of tabManager.tabs)
-      for (const page of tab.note.content.pages)
-        for (const l of page.layers) for (const b of l.blocks) live.add(b.id);
+    const liveAssetUrls = new Set<string>();
+    for (const tab of tabManager.tabs) {
+      const assets = sessionAssets(tab.assets);
+      for (const page of tab.note.content.pages) {
+        if (page.background_asset) liveAssetUrls.add(assets(page.background_asset));
+        for (const l of page.layers)
+          for (const b of l.blocks) {
+            live.add(b.id);
+            if (b.type === "Image") liveAssetUrls.add(assets(b.asset));
+          }
+      }
+    }
 
     pruneBlockCaches(live);
+    pruneImages(liveAssetUrls);
   }
 
   assignContext(element: HTMLCanvasElement, id: string) {
@@ -628,6 +644,8 @@ class CanvasManager {
     contentManager.panY += d.y;
     this.scrolledTo = j;
     contentManager.currentPage = j;
+    // Release decoded bitmaps the pages left behind no longer reference.
+    this.cleanCache();
   }
 
   /** The page under a point of the current page's coordinates, in scroll mode. */

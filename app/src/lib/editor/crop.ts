@@ -1,8 +1,10 @@
 import type { CropRect, Page } from "#lib/tauri/bindings.ts";
 import { newId, translateBlock, type ImageBlock } from "./blocks";
+import { displayedCrop, FULL_CROP } from "./imageGeometry.ts";
 
-/** The full uncropped source image (`0..1` on both axes). */
-export const FULL_CROP: CropRect = { x: 0, y: 0, width: 1, height: 1 };
+// Re-exported so existing `crop.ts` importers (and the crop dialog) keep one
+// entry point; the constant itself lives with the geometry it belongs to.
+export { FULL_CROP };
 
 /** Smallest crop span along either axis, so a crop cannot collapse to nothing. */
 export const MIN_CROP_SPAN = 0.02;
@@ -57,31 +59,43 @@ export function uncroppedRect(
  * Applies `nextCrop` (`null` = uncrop) to an image block, keeping the visible
  * pixels in the same position and scale on the page. Returns a new block with
  * a fresh id.
+ *
+ * Both the old and new crops live in *displayed space* (the picture as the
+ * user sees it, see `imageGeometry.ts`), so this never depends on
+ * `flip_x`/`flip_y` or on `rotation`: the box and the full image are
+ * axis-aligned in the block's own local frame, and cropping only changes
+ * which part of that frame the box covers. Because the full-image rectangle
+ * is a fixed anchor, any crop sequence — including cropping back to full,
+ * and interleaved with flips, rotations and undo — reproduces the same box
+ * for the same crop, so the visible region never drifts.
  */
 export function applyImageCrop(b: ImageBlock, nextCrop: CropRect | null): ImageBlock {
   const norm = nextCrop ? normalizeCrop(nextCrop) : null;
-  const old = b.crop ?? FULL_CROP;
+  const old = displayedCrop(b);
   const c = norm ?? FULL_CROP;
+  // The box `b.width/b.height` is the *cropped* box, so recover the full
+  // source image's size first. This full size is invariant under cropping.
   const fullW = b.width / old.width;
   const fullH = b.height / old.height;
+
+  // In the block's local frame (the unrotated picture), both the current box
+  // and the full-image rectangle are axis-aligned; the crop is just where the
+  // box sits inside that full rectangle. Recover the full rectangle's local
+  // top-left, then take the new crop region out of it. Because this whole
+  // computation is local, it never touches `rotation` or the flips — those
+  // only orient the box on the page and are copied through unchanged. That is
+  // what makes any sequence of crops (including back to full) an exact
+  // inversion: the full rectangle position is the fixed anchor.
+  const fullX = b.x - old.x * fullW;
+  const fullY = b.y - old.y * fullH;
   const newW = c.width * fullW;
   const newH = c.height * fullH;
-
-  const fx = b.flip_x ? -1 : 1;
-  const fy = b.flip_y ? -1 : 1;
-  const ddx = (c.x + c.width / 2 - (old.x + old.width / 2)) * fullW * fx;
-  const ddy = (c.y + c.height / 2 - (old.y + old.height / 2)) * fullH * fy;
-  const r = b.rotation ?? 0;
-  const cos = Math.cos(r);
-  const sin = Math.sin(r);
-  const ncx = b.x + b.width / 2 + ddx * cos - ddy * sin;
-  const ncy = b.y + b.height / 2 + ddx * sin + ddy * cos;
 
   const out: ImageBlock = {
     ...b,
     id: newId(),
-    x: ncx - newW / 2,
-    y: ncy - newH / 2,
+    x: fullX + c.x * fullW,
+    y: fullY + c.y * fullH,
     width: newW,
     height: newH,
   };

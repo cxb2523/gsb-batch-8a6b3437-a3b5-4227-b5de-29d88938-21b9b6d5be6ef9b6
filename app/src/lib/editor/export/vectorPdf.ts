@@ -1,4 +1,4 @@
-import type { Block, CropRect, Page } from "#lib/tauri/bindings.ts";
+import type { Block, Page } from "#lib/tauri/bindings.ts";
 import { boundsFromRect, type ContentBounds } from "#lib/util/canvasBounds.ts";
 import { assertNever } from "../blocks";
 import { strokeFill } from "../fills";
@@ -9,6 +9,7 @@ import { endlessMinHeight, isEndless, pageRect } from "../pageFormats";
 import { dotCopies, lineCopies, paperGuides, paperLabels, paperTile } from "../paper";
 import { isHighlight, type Assets, type InkColor } from "../render/draw";
 import { loadImage } from "../render/images";
+import { imageSourceRect } from "../imageGeometry";
 import { strokeToPath } from "../svg";
 import { layoutRichText, layoutText, TEXT_LINE_HEIGHT } from "../text";
 import { drawBlock } from "../render/draw";
@@ -132,18 +133,13 @@ const MAX_IMG_DIM = 4096;
 async function encodeImageXObject(
   name: string,
   img: HTMLImageElement,
-  crop?: CropRect | null,
-  flipX = false,
-  flipY = false,
+  source: { sx: number; sy: number; sw: number; sh: number },
 ): Promise<PdfImageXObject | null> {
   const nw = img.naturalWidth || img.width;
   const nh = img.naturalHeight || img.height;
   if (!nw || !nh) return null;
 
-  const sx = crop ? crop.x * nw : 0;
-  const sy = crop ? crop.y * nh : 0;
-  const sw = crop ? crop.width * nw : nw;
-  const sh = crop ? crop.height * nh : nh;
+  const { sx, sy, sw, sh } = source;
 
   const scale = Math.min(1, MAX_IMG_DIM / Math.max(sw, sh));
   const w = Math.max(1, Math.round(sw * scale));
@@ -155,10 +151,8 @@ async function encodeImageXObject(
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
-  if (flipX || flipY) {
-    ctx.translate(flipX ? w : 0, flipY ? h : 0);
-    ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
-  }
+  // Flips are never baked in: the page content transform mirrors the box like
+  // the canvas and SVG renderers do, so all three share one mapping.
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
 
   // Check if any pixel has transparency; if so, extract an 8-bit alpha SMask
@@ -268,7 +262,17 @@ export async function buildVectorPdfPage(
     const img = await loadImage(assets(page.background_asset));
     if (!img) return;
     const name = `Im${images.length}`;
-    const xobj = await encodeImageXObject(name, img, page.background_crop);
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    const bgSource = page.background_crop
+      ? {
+          sx: page.background_crop.x * nw,
+          sy: page.background_crop.y * nh,
+          sw: page.background_crop.width * nw,
+          sh: page.background_crop.height * nh,
+        }
+      : { sx: 0, sy: 0, sw: nw, sh: nh };
+    const xobj = await encodeImageXObject(name, img, bgSource);
     if (!xobj) return;
     images.push(xobj);
     // In y-down content space, flip locally so the PDF image XObject draws right-side up.
@@ -451,7 +455,9 @@ export async function buildVectorPdfPage(
               img.onerror = () => res();
             });
             const name = `Im${images.length}`;
-            const xobj = await encodeImageXObject(name, img);
+            const rw = img.naturalWidth || img.width;
+            const rh = img.naturalHeight || img.height;
+            const xobj = await encodeImageXObject(name, img, { sx: 0, sy: 0, sw: rw, sh: rh });
             if (xobj) {
               images.push(xobj);
               ops.push("q");
@@ -477,7 +483,7 @@ export async function buildVectorPdfPage(
         const img = await loadImage(assets(b.asset));
         if (!img) return;
         const name = `Im${images.length}`;
-        const xobj = await encodeImageXObject(name, img, b.crop, !!b.flip_x, !!b.flip_y);
+        const xobj = await encodeImageXObject(name, img, imageSourceRect(b, img));
         if (!xobj) return;
         images.push(xobj);
         ops.push("q");
@@ -488,7 +494,22 @@ export async function buildVectorPdfPage(
           const sin = Math.sin(b.rotation);
           ops.push(`1 0 0 1 ${n(cx)} ${n(cy)} cm ${n(cos)} ${n(sin)} ${n(-sin)} ${n(cos)} 0 0 cm 1 0 0 1 ${n(-cx)} ${n(-cy)} cm`);
         }
-        ops.push(`${n(b.width)} 0 0 ${n(-b.height)} ${n(b.x)} ${n(b.y + b.height)} cm /${name} Do`);
+        // Mirror the box about its centre (after the rotation), then place
+        // the image. Both are written as y-down content-space matrices and
+        // composed into one `cm`, so the ordering is exactly the canvas/SVG
+        // one regardless of the page's y-up conversion above.
+        const fx = b.flip_x ? -1 : 1;
+        const fy = b.flip_y ? -1 : 1;
+        const cx = b.x + b.width / 2;
+        const cy = b.y + b.height / 2;
+        // Flip matrix, then the placement matrix, in y-down space:
+        //   F = [fx 0 (1-fx)cx ; 0 fy (1-fy)cy]
+        //   P = [w 0 x ; 0 h y]  (the y-up Do adds its own -1 below)
+        const a = fx * b.width;
+        const d = fy * b.height;
+        const e = (1 - fx) * cx + fx * b.x;
+        const f = (1 - fy) * cy + fy * b.y;
+        ops.push(`${n(a)} 0 0 ${n(-d)} ${n(e)} ${n(f + d)} cm /${name} Do`);
         ops.push("Q");
         return;
       }

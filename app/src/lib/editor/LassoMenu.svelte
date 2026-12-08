@@ -361,6 +361,8 @@
             title: "Crop image",
             src,
             initial: img.crop ?? null,
+            flipX: !!img.flip_x,
+            flipY: !!img.flip_y,
             onApply: (next) => lassoManager.cropSelectedImage(next),
           });
         }}

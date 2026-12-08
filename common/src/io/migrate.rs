@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::io::archive::RnpfError;
 use crate::structs::data::{Content, LayerKind, State};
 
-pub const CURRENT_VERSION: u32 = 10;
+pub const CURRENT_VERSION: u32 = 11;
 /// The oldest version that can still be upgraded.
 pub const OLDEST_SUPPORTED_VERSION: u32 = 2;
 
@@ -42,6 +42,7 @@ pub fn migrate_content(mut content: Value, from: u32) -> Result<Value, RnpfError
             7 => v7_to_v8(content),
             8 => v8_to_v9(content),
             9 => v9_to_v10(content),
+            10 => v10_to_v11(content),
             _ => return Err(RnpfError::InvalidVersion),
         };
         version += 1;
@@ -257,6 +258,66 @@ fn v9_to_v10(content: Value) -> Value {
     content
 }
 
+/// v10 -> v11: image `crop` becomes a rectangle in *displayed space* (the
+/// picture as it appears on the page) instead of stored-source space. The two
+/// only differ for mirrored images: flipping used to mirror the crop too, so
+/// an old crop has to be mirrored the same way to keep showing exactly the
+/// same pixels. Rotation never affected the crop and needs no conversion.
+/// Page `background_crop` (PDF backgrounds have no flips) is left alone.
+fn v10_to_v11(mut content: Value) -> Value {
+    let Some(pages) = content.get_mut("pages").and_then(Value::as_array_mut) else {
+        return content;
+    };
+
+    for page in pages {
+        let Some(layers) = page.get_mut("layers").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for layer in layers {
+            let Some(blocks) = layer.get_mut("blocks").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for block in blocks {
+                let Some(obj) = block.as_object_mut() else { continue };
+                if obj.get("type").and_then(Value::as_str) != Some("Image") {
+                    continue;
+                }
+                if !obj.contains_key("crop") {
+                    continue;
+                }
+                let flip_x = obj
+                    .get("flip_x")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let flip_y = obj
+                    .get("flip_y")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !flip_x && !flip_y {
+                    continue;
+                }
+                let Some(crop) = obj.get_mut("crop") else { continue };
+                if let Some(c) = crop.as_object_mut() {
+                    if flip_x
+                        && let (Some(x), Some(w)) =
+                            (c.get("x").and_then(Value::as_f64), c.get("width").and_then(Value::as_f64))
+                    {
+                        c.insert("x".into(), json!(1.0 - x - w));
+                    }
+                    if flip_y
+                        && let (Some(y), Some(h)) =
+                            (c.get("y").and_then(Value::as_f64), c.get("height").and_then(Value::as_f64))
+                    {
+                        c.insert("y".into(), json!(1.0 - y - h));
+                    }
+                }
+            }
+        }
+    }
+
+    content
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +333,7 @@ mod tests {
         assert_eq!(parse_version("8").unwrap(), 8);
         assert_eq!(parse_version("9").unwrap(), 9);
         assert_eq!(parse_version("10").unwrap(), 10);
+        assert_eq!(parse_version("11").unwrap(), 11);
         assert!(parse_version("1").is_err());
         assert!(matches!(parse_version("99"), Err(RnpfError::NewerVersion(99))));
         assert!(parse_version("abc").is_err());
@@ -454,6 +516,53 @@ mod tests {
             panic!("expected text");
         };
         assert!((t.rotation.unwrap() + 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn v10_to_v11_mirrors_crops_of_flipped_images() {
+        let v10 = json!({ "pages": [{
+            "id": "p", "section": null, "pattern": null, "pattern_scale": 48,
+            "width": 1587.0, "height": 2245.0, "background_color": "#ffffff",
+            "pattern_color": "#dddddd", "name": "Page 1", "regions": [],
+            "layers": [{
+                "id": "l1", "visible": true, "locked": false, "name": "Layer 1",
+                "blocks": [
+                    // Flipped on both axes: the crop origin moves to the
+                    // opposite corner, spans stay the same.
+                    {
+                        "type": "Image", "id": "im1", "asset": "a1",
+                        "x": 10.0, "y": 20.0, "width": 100.0, "height": 80.0,
+                        "crop": { "x": 0.2, "y": 0.25, "width": 0.5, "height": 0.5 },
+                        "flip_x": true, "flip_y": true
+                    },
+                    // Unmirrored crop is untouched.
+                    {
+                        "type": "Image", "id": "im2", "asset": "a2",
+                        "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0,
+                        "crop": { "x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4 }
+                    },
+                    // A PDF page crop is never converted.
+                    { "type": "Text", "id": "t1", "x": 0.0, "y": 0.0, "width": 100.0,
+                      "text": "hi", "font_size": 24.0, "color": "#000000" }
+                ]
+            }],
+            "background_crop": { "x": 0.1, "y": 0.2, "width": 0.8, "height": 0.6 }
+        }] });
+        let content: Content = serde_json::from_value(migrate_content(v10, 10).unwrap()).unwrap();
+        let blocks = &content.pages[0].layers[0].blocks;
+        let Block::Image(flipped) = &blocks[0] else {
+            panic!("expected image");
+        };
+        let c = flipped.crop.unwrap();
+        assert!((c.x - 0.3).abs() < 1e-6, "1 - 0.2 - 0.5");
+        assert!((c.y - 0.25).abs() < 1e-6, "1 - 0.25 - 0.5");
+        assert!((c.width - 0.5).abs() < 1e-6);
+        assert!((c.height - 0.5).abs() < 1e-6);
+        let Block::Image(plain) = &blocks[1] else {
+            panic!("expected image");
+        };
+        assert_eq!(plain.crop.unwrap().x, 0.1);
+        assert_eq!(content.pages[0].background_crop.unwrap().x, 0.1);
     }
 
     #[test]

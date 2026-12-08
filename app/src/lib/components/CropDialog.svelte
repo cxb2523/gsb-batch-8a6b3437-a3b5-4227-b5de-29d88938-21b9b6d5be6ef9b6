@@ -102,6 +102,7 @@
             alt=""
             draggable="false"
             class="block max-w-full max-h-[55vh] w-auto h-auto object-contain select-none pointer-events-none"
+            style:transform={`scale(${req.flipX ? -1 : 1}, ${req.flipY ? -1 : 1})`}
           />
 
           <!-- Dimmed scrim outside the crop box (4 strips around the hole). -->

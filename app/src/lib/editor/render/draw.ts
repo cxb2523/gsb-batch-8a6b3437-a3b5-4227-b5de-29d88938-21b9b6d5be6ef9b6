@@ -3,6 +3,7 @@ import type { ContentBounds } from "#lib/util/canvasBounds.ts";
 import { assertNever, blockVisibleIn } from "../blocks";
 import { layoutRichText, textFont } from "../text";
 import { getImage } from "./images";
+import { imageSourceRect } from "../imageGeometry";
 import { PAGE_DATE } from "../pageDate";
 import { lineBand, paperGuides, paperLabels, paperTile } from "../paper";
 import { fillPath, strokePath } from "./strokes";
@@ -101,6 +102,8 @@ export function drawBlock(
     case "Image": {
       const img = getImage(assets(b.asset));
       if (img) {
+        // Crop, mirror and rotation all resolve through imageGeometry, so the
+        // canvas paints exactly the pixels SVG and PDF export do.
         const transformed = !!(b.rotation || b.flip_x || b.flip_y);
         if (transformed) {
           const cx = b.x + b.width / 2;
@@ -111,23 +114,8 @@ export function drawBlock(
           if (b.flip_x || b.flip_y) ctx.scale(b.flip_x ? -1 : 1, b.flip_y ? -1 : 1);
           ctx.translate(-cx, -cy);
         }
-        if (b.crop) {
-          const nw = img.naturalWidth || img.width;
-          const nh = img.naturalHeight || img.height;
-          ctx.drawImage(
-            img,
-            b.crop.x * nw,
-            b.crop.y * nh,
-            b.crop.width * nw,
-            b.crop.height * nh,
-            b.x,
-            b.y,
-            b.width,
-            b.height,
-          );
-        } else {
-          ctx.drawImage(img, b.x, b.y, b.width, b.height);
-        }
+        const { sx, sy, sw, sh } = imageSourceRect(b, img);
+        ctx.drawImage(img, sx, sy, sw, sh, b.x, b.y, b.width, b.height);
         if (transformed) ctx.restore();
       }
       return;

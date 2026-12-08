@@ -2,6 +2,7 @@ import type { Block, Page } from "#lib/tauri/bindings.ts";
 import { boundsFromRect, type ContentBounds } from "#lib/util/canvasBounds.ts";
 import { assertNever } from "../blocks";
 import { uncroppedRect } from "../crop";
+import { imageFullRect } from "../imageGeometry";
 import { hasPatternLayer, hasPdfLayer, isPatternLayer, isPdfLayer } from "../layers";
 import { PAGE_DATE } from "../pageDate";
 import { endlessMinHeight, isEndless, pageRect } from "../pageFormats";
@@ -84,16 +85,13 @@ function blockSvg(b: Block, assets: Assets, ink: InkColor, darkPaper = false): s
     case "Image": {
       const src = assets(b.asset);
       if (!src) return "";
-      let body: string;
-      if (!b.crop) {
-        body = `<image href="${esc(src)}" x="${n(b.x)}" y="${n(b.y)}" width="${n(b.width)}" height="${n(b.height)}" preserveAspectRatio="none"/>`;
-      } else {
-        const clipId = `crop-${esc(b.id)}`;
-        const full = uncroppedRect(b, b.crop);
-        body =
-          `<defs><clipPath id="${clipId}"><rect x="${n(b.x)}" y="${n(b.y)}" width="${n(b.width)}" height="${n(b.height)}"/></clipPath></defs>` +
-          `<image href="${esc(src)}" x="${n(full.x)}" y="${n(full.y)}" width="${n(full.width)}" height="${n(full.height)}" preserveAspectRatio="none" clip-path="url(#${clipId})"/>`;
-      }
+      // The full-image rect and the clip come from the same geometry the
+      // canvas and PDF renderers use, so all three show the same pixels.
+      const clipId = `crop-${esc(b.id)}`;
+      const full = imageFullRect(b);
+      const body =
+        `<defs><clipPath id="${clipId}"><rect x="${n(b.x)}" y="${n(b.y)}" width="${n(b.width)}" height="${n(b.height)}"/></clipPath></defs>` +
+        `<image href="${esc(src)}" x="${n(full.x)}" y="${n(full.y)}" width="${n(full.width)}" height="${n(full.height)}" preserveAspectRatio="none" clip-path="url(#${clipId})"/>`;
       if (!(b.rotation || b.flip_x || b.flip_y)) return body;
       const cx = b.x + b.width / 2;
       const cy = b.y + b.height / 2;

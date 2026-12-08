@@ -117,7 +117,10 @@ pub struct ImageBlock {
     pub width: f32,
     pub height: f32,
     pub asset: String,
-    /// Non-destructive crop of the source image (normalized `0..1`).
+    /// Non-destructive crop of the source image (normalized `0..1`) in
+    /// *displayed space*: the picture as it appears on the page, after the
+    /// flips below but before `rotation` (since format v11; earlier files
+    /// stored it in source space and are converted by `v10_to_v11`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<CropRect>,
     /// Clockwise rotation around the image's centre, in radians (since format v9).

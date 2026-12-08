@@ -180,10 +180,16 @@ NoteData { meta, content, state }
              runs (optional Vec<TextRun>: bold, italic, underline, strikethrough,
              optional color / font_size / font_family; `text` keeps plain text)
     Image -> id, x, y, width, height, asset,
-             crop (optional CropRect), rotation (as Text),
+             crop (optional CropRect, in *displayed* image space; see
+             `editor/imageGeometry.ts`), rotation (as Text),
              flip_x / flip_y (optional, mirrored in image space before rotation)
-    CropRect -> x, y, width, height, normalised 0..1 over the source image;
-             absent = uncropped (`editor/crop.ts`)
+    CropRect -> x, y, width, height, normalised 0..1 over the picture as the
+             user sees it (after flips, before rotation); absent = uncropped
+             (`editor/crop.ts`). Because the crop is in displayed space it is
+             independent of flips and rotation, so cropping, flipping and
+             rotating commute and stay exactly invertible; every renderer
+             (canvas, SVG, PDF) samples through the same `imageGeometry`
+             helpers, so editor, thumbnail and exports show identical pixels.
   State   -> zoom, pan_x, pan_y, current_page, current_layer,
              collapsed_sections  (persisted per note)
   attachments are not in NoteData: blocks/pages hold an asset id, and the
@@ -197,12 +203,15 @@ A zip archive (`common/src/io/archive.rs`) containing `meta`, `data`, `state`,
 (what search reads, written on every save; absent in older files), and an
 optional `preview` (PNG of the first page, rewritten on every save, read by the
 file browser; absent in older files, which show an icon). Current
-version is **10** (v5 added page ids and sections; v6 the paper patterns
+version is **11** (v5 added page ids and sections; v6 the paper patterns
 Isometric, Staff, Cornell and Margin; v7 shape fills; v8 the Weekly planner
 pattern; v6–v8 with no data change; v9 layer kinds, crops, and rotation and
 flips of text and images: `v8_to_v9` puts a "PDF" layer (PDF pages only) and
 a "Background" layer below each page's layers; v10 rich text runs, font family
-and alignment on `TextBlock`, no data change). `common/src/io/migrate.rs` upgrades older `data` JSON step by
+and alignment on `TextBlock`, no data change; v11 moves image `crop` into
+displayed image space so it is independent of flips and rotation —
+`v10_to_v11` mirrors the stored crop of already-flipped images, no other data
+change). `common/src/io/migrate.rs` upgrades older `data` JSON step by
 step before deserializing; to change the format, bump `CURRENT_VERSION` and add
 a `vN_to_vN+1`. `migrate_state` fixes `state` to match (v9 shifted
 `current_layer`, which counts every layer). Notes from `v0.1.0-alpha.3` and earlier (a gzip stream
@@ -234,7 +243,12 @@ session keeps a cache copy, so undo can restore a block whose asset was
 startup. Responses carry `Access-Control-Allow-Origin: *` and images load with
 `crossOrigin = "anonymous"`, or canvases drawing them could not be exported.
 SVG export embeds attachments as data URLs (`assetDataUrl`). The decoded
-image cache (`render/images.ts`) keeps the 48 most recently used.
+image cache (`render/images.ts`) keeps the 48 most recently used `<img>`
+elements and at most ~256 MB of decoded pixels, evicting the least recently
+used beyond either bound; `pruneSession` drops a closed tab's session images
+and `pruneImages` (from `canvasManager.cleanCache`, also on a page switch)
+drops assets no open page references, so a flood of large images or a closed
+note cannot grow decoded memory without limit.
 
 ### Frontend state (`app/src/lib/state/`)
 
@@ -470,13 +484,19 @@ the same undo step).
 Text and images rotate around their box centre (`rotatedCorners` gives the
 outline for bounds and the lasso); `transformBlock` adds the turn to
 `rotation`, and `mirrorBlock` negates it and, for images, toggles a flip
-(text stays readable). A crop is non-destructive (`crop.ts`): changing it
-keeps the visible pixels where they are on the page (`applyImageCrop`); a
-PDF page's crop (`applyPagePdfCrop`) resizes the page to the cropped part
-and moves its blocks and regions along. `CropDialog.svelte` (state in
-`cropDialog.svelte.ts`) opens from the lasso menu for one selected image and
-from Page setup for a PDF page; Escape closes it, and undo/redo wait while
-it is open.
+(text stays readable). A crop is non-destructive (`crop.ts`, geometry in
+`imageGeometry.ts`): the crop rect lives in *displayed* image space and is
+independent of flips and rotation, so changing it keeps the visible pixels
+where they are on the page (`applyImageCrop` anchors on the invariant full
+image rect), and any crop/flip/rotate sequence — including undo and cropping
+back to full — reproduces the same box exactly. All renderers sample the
+image through `imageGeometry`, so the canvas, SVG and PDF exports draw
+identical pixels; the crop dialog mirrors its preview to match the displayed
+space. A PDF page's crop (`applyPagePdfCrop`) resizes the page to the
+cropped part and moves its blocks and regions along. `CropDialog.svelte`
+(state in `cropDialog.svelte.ts`) opens from the lasso menu for one selected
+image and from Page setup for a PDF page; Escape closes it, and undo/redo
+wait while it is open.
 
 ### Scroll mode
 

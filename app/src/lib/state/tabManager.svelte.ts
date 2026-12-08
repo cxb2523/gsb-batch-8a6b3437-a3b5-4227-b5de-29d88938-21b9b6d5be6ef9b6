@@ -1,6 +1,7 @@
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { cropDialog } from "#lib/editor/state/cropDialog.svelte.ts";
+import { pruneSession } from "#lib/editor/render/images.ts";
 import { commands, type NoteData } from "#lib/tauri/bindings.ts";
 import { contentManager } from "./contentManager.svelte";
 import { EMPTY_NOTE } from "./defaultsStore.svelte";
@@ -147,7 +148,12 @@ class TabManager {
 export async function release(tab: Tab) {
   if (tab.path && !tab.linkedOwner) await commands.unregisterOpenFile(tab.path);
   const stillOpenElsewhere = await commands.leaveLinkedNote(tab.note.meta.id);
-  if (!stillOpenElsewhere) await commands.closeAssetSession(tab.assets);
+  if (!stillOpenElsewhere) {
+    await commands.closeAssetSession(tab.assets);
+    // The backend deleted the session's files; its decoded bitmaps are dead
+    // weight now. A shared linked session is pruned only when its last tab goes.
+    pruneSession(tab.assets);
+  }
 }
 
 /**
