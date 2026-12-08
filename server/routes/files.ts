@@ -1,5 +1,5 @@
-import { Router } from "express";
-import { readdir, readFile, writeFile, stat, mkdir, rm, rename as fsRename } from "node:fs/promises";
+import { Router, type Request } from "express";
+import { readdir, readFile, writeFile, stat, mkdir, rm, rename as fsRename, open as fsOpen } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join, relative, resolve, sep } from "node:path";
@@ -8,9 +8,16 @@ import { prisma } from "../lib/prisma.js";
 import { decrypt } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
 import { runSSHCommand } from "../lib/ssh.js";
+import {
+  inspectImageBuffer,
+  containsNulByte,
+  IMAGE_META_HEAD_BUDGET,
+  IMAGE_CHUNK_BUDGET,
+  IMAGE_MAX_CHUNK_BYTES,
+} from "../lib/image-inspect.js";
 
 const LOCAL_USER_ID = "local-user";
-const MAX_FILE_SIZE = 512 * 1024; // 512KB
+const MAX_FILE_SIZE = 512 * 1024; // 512KB — text editor read ceiling
 const router = Router();
 
 type FileEntry = {
@@ -351,6 +358,316 @@ router.get("/:id/files/read", async (req, res) => {
       return;
     }
     logger.error("[Files] Read failed", { error: message });
+    res.status(500).json({ error: message });
+  }
+});
+
+// --- Content-based image preview ------------------------------------------
+//
+// The text `/read` route keeps its 512KB ceiling and NUL-byte rejection for
+// the code editor. Image preview uses two purpose-built routes:
+//   * GET /files/image-meta — reads only a bounded head (IMAGE_META_HEAD_BUDGET)
+//     and identifies the format + pixel dimensions from content magic bytes,
+//     via the SAME shared parser on local and SFTP paths.
+//   * GET /files/image — returns one bounded chunk (offset/limit or Range),
+//     clamped to IMAGE_MAX_CHUNK_BYTES, so a multi-MB image is transferred as
+//     a sequence of explicitly budgeted reads instead of one huge buffer.
+
+type ResolvedFileTarget = {
+  projectId: string;
+  baseDir: string;
+  relativePath: string;
+  connection: SSHConnectionConfig | null;
+};
+
+async function resolveFileTarget(
+  req: Request,
+): Promise<ResolvedFileTarget | { error: string; status: number }> {
+  const project = await loadProject(String(req.params.id));
+  const rawPath = String(req.query.path ?? "").trim();
+  if (!rawPath) return { error: "File path is required", status: 400 };
+  const baseDir = project.directory;
+  if (!baseDir) return { error: "Project directory not configured", status: 400 };
+  const relativePath = requestedRelPath(baseDir, rawPath);
+  if (!relativePath) return { error: "File path is required", status: 400 };
+  const connectionIdParam = req.query.connectionId as string | undefined;
+  const connectionId = connectionIdParam ? parseInt(connectionIdParam, 10) : null;
+  const connection = connectionId ? await loadConnection(connectionId) : null;
+  return { projectId: project.id, baseDir, relativePath, connection };
+}
+
+function targetIsError(
+  t: ResolvedFileTarget | { error: string; status: number },
+): t is { error: string; status: number } {
+  return "error" in t;
+}
+
+/** Read at most `budget` leading bytes of a local file plus its total size. */
+async function readLocalHead(
+  fullPath: string,
+  budget: number,
+): Promise<{ size: number; head: Buffer }> {
+  const fileStat = await stat(fullPath);
+  if (fileStat.isDirectory()) throw new Error("Cannot read a directory");
+  const length = Math.min(budget, fileStat.size);
+  if (length === 0) return { size: fileStat.size, head: Buffer.alloc(0) };
+  const handle = await fsOpen(fullPath, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buf, 0, length, 0);
+    return { size: fileStat.size, head: buf.subarray(0, bytesRead) };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Read at most `budget` leading bytes of a remote file over SFTP. */
+function readRemoteHead(
+  connection: SSHConnectionConfig,
+  remotePath: string,
+  budget: number,
+): Promise<{ size: number; head: Buffer }> {
+  return runSFTP(connection, (sftp) =>
+    new Promise<{ size: number; head: Buffer }>((resolve, reject) => {
+      sftp.stat(remotePath, (statErr, attrs) => {
+        if (statErr) {
+          reject(statErr);
+          return;
+        }
+        const size = attrs.size;
+        const length = Math.min(budget, size);
+        if (length === 0) {
+          resolve({ size, head: Buffer.alloc(0) });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let received = 0;
+        const stream = sftp.createReadStream(remotePath, {
+          start: 0,
+          end: length - 1,
+          highWaterMark: 64 * 1024,
+        });
+        stream.on("data", (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > budget) {
+            stream.destroy();
+            reject(new Error("Image head read exceeded its byte budget"));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        stream.on("end", () => resolve({ size, head: Buffer.concat(chunks) }));
+        stream.on("error", (err: Error) => reject(err));
+      });
+    }),
+  );
+}
+
+/** Read one bounded byte range from a local file. */
+async function readLocalRange(
+  fullPath: string,
+  offset: number,
+  length: number,
+): Promise<Buffer> {
+  const handle = await fsOpen(fullPath, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buf, 0, length, offset);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Read one bounded byte range from a remote file over SFTP. */
+function readRemoteRange(
+  connection: SSHConnectionConfig,
+  remotePath: string,
+  offset: number,
+  length: number,
+): Promise<Buffer> {
+  return runSFTP(connection, (sftp) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const stream = sftp.createReadStream(remotePath, {
+        start: offset,
+        end: offset + length - 1,
+        highWaterMark: 128 * 1024,
+      });
+      stream.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > length) {
+          stream.destroy();
+          reject(new Error("Image chunk exceeded its byte budget"));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on("end", () => resolve(Buffer.concat(chunks)));
+      stream.on("error", (err: Error) => reject(err));
+    }),
+  );
+}
+
+function parseRangeHeader(header: string | undefined): { start: number; end: number } | null {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match) return null;
+  const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+  const end = match[2] ? Number.parseInt(match[2], 10) : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(start) || start < 0) return null;
+  return { start, end: Number.isFinite(end) ? end : Number.POSITIVE_INFINITY };
+}
+
+// GET /api/projects/:id/files/image-meta?path=...&connectionId=...
+router.get("/:id/files/image-meta", async (req, res) => {
+  try {
+    const target = await resolveFileTarget(req);
+    if (targetIsError(target)) {
+      res.status(target.status).json({ error: target.error });
+      return;
+    }
+
+    const remotePath = target.connection
+      ? `${target.baseDir}/${target.relativePath}`
+      : null;
+    const { size, head } = target.connection
+      ? await readRemoteHead(target.connection, remotePath as string, IMAGE_META_HEAD_BUDGET)
+      : await readLocalHead(resolvePath(target.baseDir, target.relativePath), IMAGE_META_HEAD_BUDGET);
+
+    const info = inspectImageBuffer(head);
+    const magic = head.subarray(0, 8).toString("hex");
+
+    if (info) {
+      res.json({
+        path: target.relativePath,
+        isImage: true,
+        kind: info.kind,
+        format: info.format,
+        mime: info.mime,
+        width: info.width,
+        height: info.height,
+        animated: info.animated,
+        size,
+        magic,
+        headBudget: IMAGE_META_HEAD_BUDGET,
+        chunkBudget: IMAGE_CHUNK_BUDGET,
+      });
+      return;
+    }
+
+    // Not a recognized image: tell the client whether it is a NUL-containing
+    // binary (explicit notice) or a text-like file (route to the editor).
+    res.json({
+      path: target.relativePath,
+      isImage: false,
+      size,
+      magic,
+      binary: containsNulByte(head),
+      headBudget: IMAGE_META_HEAD_BUDGET,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to inspect file";
+    if (message === "Project not found") {
+      res.status(404).json({ error: message });
+      return;
+    }
+    logger.error("[Files] Image meta failed", { error: message });
+    res.status(500).json({ error: message });
+  }
+});
+
+// GET /api/projects/:id/files/image?path=...&offset=0&limit=1048576
+// Also honors an HTTP Range: bytes=start-end. Every response is bounded by
+// IMAGE_MAX_CHUNK_BYTES regardless of the requested limit.
+router.get("/:id/files/image", async (req, res) => {
+  let target: ResolvedFileTarget | { error: string; status: number };
+  try {
+    target = await resolveFileTarget(req);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to resolve file";
+    res.status(message === "Project not found" ? 404 : 500).json({ error: message });
+    return;
+  }
+  if (targetIsError(target)) {
+    res.status(target.status).json({ error: target.error });
+    return;
+  }
+
+  try {
+    // Total size first so range validation and Content-Range are exact.
+    const remotePath = target.connection
+      ? `${target.baseDir}/${target.relativePath}`
+      : null;
+    const size = target.connection
+      ? await runSFTP(target.connection, (sftp) =>
+          new Promise<number>((resolve, reject) => {
+            sftp.stat(remotePath as string, (err, attrs) =>
+              err ? reject(err) : resolve(attrs.size),
+            );
+          }),
+        )
+      : (await stat(resolvePath(target.baseDir, target.relativePath))).size;
+
+    if (size === 0) {
+      res.status(404).json({ error: "File is empty" });
+      return;
+    }
+
+    const rangeHeader = Array.isArray(req.headers.range)
+      ? req.headers.range[0]
+      : req.headers.range;
+    const range = parseRangeHeader(rangeHeader);
+    let offset: number;
+    let wantedEnd: number;
+    let rangeRequest = false;
+    if (range) {
+      rangeRequest = true;
+      offset = Math.min(range.start, size - 1);
+      wantedEnd = Number.isFinite(range.end) ? range.end : size - 1;
+    } else {
+      const qOffset = Number.parseInt(String(req.query.offset ?? "0"), 10);
+      const qLimit = Number.parseInt(String(req.query.limit ?? String(IMAGE_CHUNK_BUDGET)), 10);
+      offset = Number.isFinite(qOffset) && qOffset > 0 ? qOffset : 0;
+      const limit = Number.isFinite(qLimit) && qLimit > 0 ? Math.min(qLimit, IMAGE_MAX_CHUNK_BYTES) : IMAGE_CHUNK_BUDGET;
+      wantedEnd = offset + limit - 1;
+    }
+
+    if (offset >= size) {
+      res.setHeader("Content-Range", `bytes */${size}`);
+      res.status(416).json({ error: "Range not satisfiable" });
+      return;
+    }
+
+    const end = Math.min(wantedEnd, size - 1, offset + IMAGE_MAX_CHUNK_BYTES - 1);
+    const length = end - offset + 1;
+
+    const data = target.connection
+      ? await readRemoteRange(target.connection, remotePath as string, offset, length)
+      : await readLocalRange(resolvePath(target.baseDir, target.relativePath), offset, length);
+
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-File-Size", String(size));
+    res.setHeader("X-Chunk-Offset", String(offset));
+    res.setHeader("X-Chunk-Length", String(data.length));
+    res.setHeader("X-Chunk-Budget", String(IMAGE_MAX_CHUNK_BYTES));
+    if (rangeRequest) {
+      res.setHeader("Content-Range", `bytes ${offset}-${offset + data.length - 1}/${size}`);
+      res.status(206);
+    } else {
+      res.status(200);
+    }
+    res.setHeader("Content-Length", String(data.length));
+    res.end(data);
+  } catch (error) {
+    // Client aborts (rapid switching / panel close) surface as stream errors;
+    // the request is already dead, so do not try to send another response.
+    if (req.aborted || res.writableEnded || res.headersSent) return;
+    const message = error instanceof Error ? error.message : "Failed to read image chunk";
+    logger.error("[Files] Image chunk failed", { error: message });
     res.status(500).json({ error: message });
   }
 });

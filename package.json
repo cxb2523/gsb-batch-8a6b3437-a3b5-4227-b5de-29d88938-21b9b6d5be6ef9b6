@@ -10,6 +10,7 @@
     "start": "concurrently \"vite preview\" \"npm run start:server\"",
     "start:server": "npm run build:server && node .server-build/index.js",
     "lint": "eslint .",
+    "check:image": "tsx server/lib/image-inspect.check.ts",
     "setup:opencode": "node scripts/install-opencode-hostd.mjs",
     "db:migrate": "prisma migrate dev --schema server/prisma/schema.prisma",
     "db:deploy": "prisma migrate deploy --schema server/prisma/schema.prisma",

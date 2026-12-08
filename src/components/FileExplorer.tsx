@@ -8,10 +8,12 @@ import {
   FileCode2,
   FilePlus2,
   FileText,
+  FileWarning,
   Folder,
   FolderOpen,
   FolderPlus,
   GitCompare,
+  Image as ImageIcon,
   LoaderCircle,
   PanelLeft,
   Pencil,
@@ -23,6 +25,9 @@ import {
 } from "lucide-react";
 import CodeEditor from "./CodeEditor";
 import DiffViewer from "./DiffViewer";
+import ImagePreview from "./ImagePreview";
+import BinaryFileNotice from "./BinaryFileNotice";
+import type { ImageMeta } from "@/lib/imagePreview";
 
 // --- Types ---
 
@@ -45,6 +50,12 @@ type FileContent = {
   content: string;
   loading: boolean;
   error: string;
+  /** Which renderer the content classification chose. */
+  view?: "text" | "image" | "binary";
+  /** Server-provided content-based image metadata when view === "image". */
+  image?: ImageMeta | null;
+  /** Info for the explicit non-image binary notice. */
+  binaryInfo?: { size: number; magic?: string } | null;
 };
 
 
@@ -81,6 +92,8 @@ interface FileExplorerProps {
 
 function getFileIcon(name: string) {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif"].includes(ext))
+    return ImageIcon;
   if (["ts", "tsx", "js", "jsx", "mjs", "cjs"].includes(ext)) return FileCode2;
   if (["json", "yaml", "yml", "toml", "ini", "env", "conf"].includes(ext))
     return FileText;
@@ -383,6 +396,11 @@ export default function FileExplorer({
   const menuRef = useRef<HTMLDivElement>(null);
   const hydratedProjectRef = useRef<string | null>(null);
   const [hasRendered, setHasRendered] = useState(open);
+  // Monotonic token for file-preview loads: a late response from an earlier
+  // click is discarded when the token no longer matches the current selection.
+  const previewSeqRef = useRef(0);
+  // AbortController for the classification/text fetch of the current selection.
+  const previewAbortRef = useRef<AbortController | null>(null);
 
   // `git ls-files -o -i` lists excluded dirs with a trailing slash and excluded
   // files without one, so a path is ignored when it matches exactly or sits
@@ -448,38 +466,112 @@ export default function FileExplorer({
   const fetchFile = useCallback(
     async (path: string) => {
       if (!projectId) return;
-      setOpenFile({ path, content: "", loading: true, error: "" });
+
+      // New selection supersedes any in-flight classification from an earlier
+      // click: abort its fetch and invalidate its sequence token.
+      const seq = ++previewSeqRef.current;
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+
+      setOpenFile({
+        path,
+        content: "",
+        loading: true,
+        error: "",
+        view: undefined,
+        image: null,
+        binaryInfo: null,
+      });
       setEditContent(null);
       setDiffMode(false);
       setHeadContent(null);
       setStartEditing(false);
       setRecentFiles((prev) => [path, ...prev.filter((p) => p !== path)].slice(0, 6));
 
+      const isCurrent = () =>
+        seq === previewSeqRef.current && !controller.signal.aborted;
+
       try {
+        // Step 1: content-based inspection with a bounded head read. The
+        // server identifies images from magic bytes/headers (not extension)
+        // and returns format, pixel dimensions and byte size.
+        const metaParams = new URLSearchParams({ path });
+        if (connectionId)
+          metaParams.set("connectionId", String(connectionId));
+        const metaRes = await fetch(
+          `/api/projects/${projectId}/files/image-meta?${metaParams.toString()}`,
+          { signal: controller.signal },
+        );
+        const metaBody = await metaRes.json().catch(() => ({}));
+        if (!metaRes.ok)
+          throw new Error(metaBody.error || "Failed to inspect file");
+        if (!isCurrent()) return;
+
+        if (metaBody.isImage) {
+          // ImagePreview mounts keyed by path and owns chunk downloads + the
+          // blob URL lifecycle; no text content is ever loaded for images.
+          setOpenFile({
+            path,
+            content: "",
+            loading: false,
+            error: "",
+            view: "image",
+            image: metaBody,
+            binaryInfo: null,
+          });
+          return;
+        }
+
+        if (metaBody.binary) {
+          // Non-image binary: explicit notice, never fed to the text editor.
+          setOpenFile({
+            path,
+            content: "",
+            loading: false,
+            error: "",
+            view: "binary",
+            image: null,
+            binaryInfo: { size: metaBody.size ?? 0, magic: metaBody.magic },
+          });
+          return;
+        }
+
+        // Step 2: text-like file → the existing 512KB text read path.
         const params = new URLSearchParams({ path });
         if (connectionId)
           params.set("connectionId", String(connectionId));
         const res = await fetch(
           `/api/projects/${projectId}/files/read?${params.toString()}`,
+          { signal: controller.signal },
         );
-        const body = await res.json();
+        const body = await res.json().catch(() => ({}));
         if (!res.ok)
           throw new Error(body.error || "Failed to read file");
+        if (!isCurrent()) return;
 
         setOpenFile({
           path,
           content: body.content,
           loading: false,
           error: "",
+          view: "text",
+          image: null,
+          binaryInfo: null,
         });
         setEditContent(body.content);
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (!isCurrent()) return;
         setOpenFile({
           path,
           content: "",
           loading: false,
           error:
             err instanceof Error ? err.message : "Failed to read file",
+          view: undefined,
+          image: null,
+          binaryInfo: null,
         });
       }
     },
@@ -534,6 +626,11 @@ export default function FileExplorer({
       !window.confirm("Discard unsaved changes?")
     )
       return;
+    // Invalidate any in-flight classification; the ImagePreview for the closed
+    // file unmounts and revokes its blob URL in its own cleanup.
+    previewSeqRef.current += 1;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
     setOpenFile(null);
     setEditContent(null);
     setDiffMode(false);
@@ -699,6 +796,26 @@ export default function FileExplorer({
   useEffect(() => {
     if (open) setHasRendered(true);
   }, [open]);
+
+  // The panel stays mounted across open/close (state is preserved), but an
+  // open image must not keep its blob/decoded resources while hidden. Bump the
+  // sequence and abort classification; the image render gate unmounts
+  // ImagePreview, whose own cleanup aborts chunk downloads and revokes URLs.
+  useEffect(() => {
+    if (open) return;
+    previewSeqRef.current += 1;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+  }, [open]);
+
+  // Explorer unmount (project switch / parent removal): cancel everything.
+  useEffect(() => {
+    return () => {
+      previewSeqRef.current += 1;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
+    };
+  }, []);
 
   // Persist state
   useEffect(() => {
@@ -908,6 +1025,21 @@ export default function FileExplorer({
     openFile &&
     editContent !== openFile.content;
 
+  const HeaderIcon =
+    openFile?.view === "image"
+      ? ImageIcon
+      : openFile?.view === "binary"
+        ? FileWarning
+        : FileCode2;
+  const headerIconClass =
+    openFile?.view === "image"
+      ? "shrink-0 text-sky-400"
+      : openFile?.view === "binary"
+        ? "shrink-0 text-amber-400"
+        : openFile
+          ? "shrink-0 text-neutral-300"
+          : "shrink-0 text-neutral-600";
+
   // --- Keyboard shortcuts ---
 
   useEffect(() => {
@@ -1024,6 +1156,7 @@ export default function FileExplorer({
           <button
             onClick={onClose}
             title="Close"
+            data-testid="explorer-panel-close"
             className="rounded p-1 text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-white cursor-pointer"
           >
             <X size={12} />
@@ -1057,6 +1190,7 @@ export default function FileExplorer({
 
         {/* Tree content */}
         <div
+          data-testid="file-tree-list"
           className="flex-1 overflow-y-auto overflow-x-hidden py-1"
           onContextMenu={(e) => openContextMenu(e, null)}
         >
@@ -1180,18 +1314,11 @@ export default function FileExplorer({
           )}
 
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            {openFile ? (
-              <FileCode2
-                size={14}
-                className="shrink-0 text-neutral-300"
-              />
-            ) : (
-              <FileCode2
-                size={14}
-                className="shrink-0 text-neutral-600"
-              />
-            )}
-            <p className="truncate text-[13px] font-medium text-neutral-100">
+            <HeaderIcon size={14} className={headerIconClass} />
+            <p
+              data-testid="explorer-file-title"
+              className="truncate text-[13px] font-medium text-neutral-100"
+            >
               {openFile
                 ? openFile.path.split("/").pop()
                 : "No file open"}
@@ -1225,7 +1352,7 @@ export default function FileExplorer({
             </button>
           )}
 
-          {openFile && (
+          {openFile && openFile.view === "text" && (
             <button
               onClick={toggleDiff}
               title="Toggle git diff vs HEAD"
@@ -1321,6 +1448,25 @@ export default function FileExplorer({
                 {openFile.error}
               </div>
             </div>
+          ) : openFile.view === "image" && openFile.image ? (
+            // Keyed by path so rapid switches unmount the previous preview
+            // immediately: its chunk fetches abort and blob URL is revoked.
+            // `open` gates mounting while the panel itself is hidden.
+            open ? (
+              <ImagePreview
+                key={openFile.path}
+                projectId={projectId ?? ""}
+                connectionId={connectionId}
+                path={openFile.path}
+                meta={openFile.image}
+              />
+            ) : null
+          ) : openFile.view === "binary" ? (
+            <BinaryFileNotice
+              path={openFile.path}
+              size={openFile.binaryInfo?.size ?? 0}
+              magic={openFile.binaryInfo?.magic}
+            />
           ) : (
             <div className="flex flex-col min-h-0 h-full">
               <div className="flex items-center justify-between px-3 py-1.5 border-b border-neutral-800 text-[10px] text-neutral-500 shrink-0">
@@ -1394,8 +1540,9 @@ export default function FileExplorer({
           )}
         </div>
 
-        {/* Editor footer */}
-        {openFile && (
+        {/* Editor footer — text editing hints only; image/binary views have
+            their own metadata strip / notice. */}
+        {openFile && openFile.view === "text" && (
           <div className="border-t border-neutral-800 px-3 py-1.5 flex items-center gap-3 text-[9px] text-neutral-600 shrink-0">
             <span>⌘S save</span>
             <span>esc close</span>
