@@ -137,6 +137,8 @@ const enUS = {
     dialogPng: "Export as PNG",
     pngTooLong:
       "Document too long for a single image; consider exporting as PDF",
+    pngRenderTimeout:
+      "Timed out waiting for math or diagrams to finish rendering",
     print: "Print / System PDF",
     printHint: "Browser print dialog",
     generatingPdf: "Generating PDF…",

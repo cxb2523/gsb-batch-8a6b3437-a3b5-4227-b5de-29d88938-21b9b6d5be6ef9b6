@@ -143,6 +143,7 @@ const zhCN = {
     exportedPng: "已导出 PNG",
     dialogPng: "导出为 PNG",
     pngTooLong: "文档过长，无法生成单张长图，建议导出 PDF",
+    pngRenderTimeout: "公式或图表渲染超时，未能完成成像",
     print: "打印 / 系统 PDF",
     printHint: "浏览器打印对话框",
     generatingPdf: "正在生成 PDF…",
