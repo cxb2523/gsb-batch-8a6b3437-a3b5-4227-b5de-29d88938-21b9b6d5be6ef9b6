@@ -1,0 +1,46 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+.omc/
+# SQLite database files
+*.db
+*.db-wal
+*.db-shm
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+.server-build
+tsconfig.tsbuildinfo
+*.local
+
+.env
+server/.env
+# Mobile app env is a committed build toggle (no secrets)
+!apps/mobile/.env
+server/data/
+server/node_modules/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+.next/
+profiles/
+graphify-out/
+
+.omo/
+server-build/
+translator.check.mjs

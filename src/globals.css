@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@keyframes slideUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes fadeSlideIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(100%); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+}
+
+@theme {
+  --font-mono:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  font-family: "JetBrains Mono", monospace;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+.xterm {
+  padding: 8px;
+}
+
+.xterm,
+.xterm-screen,
+.xterm canvas {
+  touch-action: auto;
+}
+
+.monaco-editor,
+.monaco-editor .overflow-guard,
+.monaco-editor .monaco-scrollable-element {
+  touch-action: auto !important;
+}
+
+.terminal {
+  height: 100% !important;
+}
+
+.xterm-helpers {
+  opacity: 0 !important;
+  height: 0 !important;
+}
+
+/* iOS zooms the whole page when a focused input has font-size < 16px;
+   the xterm helper textarea inherits the (small) terminal font size. */
+.xterm-helpers textarea.xterm-helper-textarea {
+  font-size: 16px !important;
+}
+
+.xterm .xterm-viewport {
+  overflow: hidden !important;
+  width: 100% !important;
+}
+
+.xterm .xterm-screen {
+  width: 100% !important;
+}
+
+.xterm .xterm-selection div {
+  background-color: rgba(161, 161, 170, 0.22) !important;
+}
+
+.markdown-body { overflow-wrap: break-word; }
+.markdown-body,
+.markdown-body p,
+.markdown-body li,
+.markdown-body code,
+.markdown-body pre {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.markdown-body pre, .markdown-body pre code { overflow-wrap: normal; }
+.markdown-body h1 { font-size: 1.5rem; font-weight: 700; margin: 1rem 0 0.5rem; }
+.markdown-body h2 { font-size: 1.25rem; font-weight: 600; margin: 0.875rem 0 0.5rem; }
+.markdown-body h3 { font-size: 1.125rem; font-weight: 600; margin: 0.75rem 0 0.375rem; }
+.markdown-body h4 { font-size: 1rem; font-weight: 600; margin: 0.5rem 0 0.25rem; }
+.markdown-body p { margin: 0.5rem 0; }
+.markdown-body ul, .markdown-body ol { margin: 0.5rem 0; padding-left: 1.5rem; }
+.markdown-body li { margin: 0.25rem 0; }
+.markdown-body blockquote {
+  border-left: 3px solid #52525b;
+  margin: 0.5rem 0;
+  padding: 0.25rem 1rem;
+  color: #a1a1aa;
+}
+.markdown-body code {
+  background: #27272a;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.markdown-body pre {
+  background: #18181b;
+  padding: 1rem;
+  border-radius: 0.375rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+.markdown-body pre code {
+  background: none;
+  padding: 0;
+}
+.markdown-body a { color: #60a5fa; text-decoration: underline; }
+.markdown-body a:hover { color: #93c5fd; }
+.markdown-body hr { border-color: #3f3f46; margin: 1rem 0; }
+.markdown-body table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; display: block; overflow-x: auto; }
+.markdown-body th, .markdown-body td { word-break: break-word;
+  border: 1px solid #3f3f46;
+  padding: 0.375rem 0.75rem;
+  text-align: left;
+}
+.markdown-body th { background: #27272a; font-weight: 600; }
+.markdown-body img { max-width: 100%; border-radius: 0.375rem; }
+.markdown-body input[type="checkbox"] { margin-right: 0.375rem; }

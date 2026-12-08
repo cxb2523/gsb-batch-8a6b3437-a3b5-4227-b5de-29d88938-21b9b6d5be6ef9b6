@@ -1,0 +1,26 @@
+FROM node:22-alpine AS deps
+WORKDIR /app
+RUN apk add --no-cache python3 make g++
+COPY package.json package-lock.json ./
+COPY patches/ ./patches/
+COPY server/prisma/ ./server/prisma/
+COPY prisma.config.ts ./prisma.config.ts
+ENV DATABASE_URL=file:/data/infinite.db
+RUN npm ci && npm cache clean --force
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+RUN apk add --no-cache tini openssl
+COPY --from=deps /app/node_modules ./node_modules
+COPY server/ ./server/
+COPY prisma.config.ts ./prisma.config.ts
+RUN npx tsc -p server/tsconfig.build.json --outDir ./server-build
+
+ENV NODE_ENV=production
+ENV DATABASE_URL=file:/data/infinite.db
+ENV WS_PORT=7891
+ENV OPENCODE_IN_CONTAINER=1
+
+EXPOSE 7891
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["sh", "-c", "npx prisma migrate deploy && node server-build/index.js"]

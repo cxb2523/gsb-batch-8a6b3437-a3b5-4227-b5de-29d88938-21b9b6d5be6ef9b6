@@ -1,0 +1,312 @@
+import { Ionicons } from "@expo/vector-icons";
+import { type ReactNode, useEffect, useState } from "react";
+import { Text, TextInput } from "@/components/Text";
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, View } from "react-native";
+import {
+  getApiBase,
+  getApiBaseOverride,
+  initConfig,
+  setApiBaseOverride,
+} from "@/config";
+import { ensureNotifications } from "@/agent/notify";
+import { startKeepAlive, stopKeepAlive } from "@/agent/keepAlive";
+import {
+  TERMINAL_BG_PRESETS,
+  useSettingsStore,
+} from "@/stores/useSettingsStore";
+import { theme } from "@/theme";
+
+export default function SettingsScreen() {
+  const [value, setValue] = useState("");
+  const [effective, setEffective] = useState(getApiBase());
+
+  const terminalFontSize = useSettingsStore((s) => s.terminalFontSize);
+  const chatFontSize = useSettingsStore((s) => s.chatFontSize);
+  const terminalBg = useSettingsStore((s) => s.terminalBg);
+  const autoTmux = useSettingsStore((s) => s.autoTmux);
+  const notify = useSettingsStore((s) => s.notify);
+  const setSetting = useSettingsStore((s) => s.set);
+
+  useEffect(() => {
+    void (async () => {
+      await initConfig();
+      setValue((await getApiBaseOverride()) ?? "");
+      setEffective(getApiBase());
+    })();
+  }, []);
+
+  const save = async () => {
+    await setApiBaseOverride(value || null);
+    setEffective(getApiBase());
+    Alert.alert("Saved", `API base: ${getApiBase()}`);
+  };
+
+  const toggleNotify = async (on: boolean) => {
+    if (on && !(await ensureNotifications())) {
+      Alert.alert(
+        "Izin ditolak",
+        "Aktifkan notifikasi untuk Infinite di pengaturan sistem, lalu coba lagi.",
+      );
+      return;
+    }
+    setSetting("notify", on);
+    if (on) void startKeepAlive();
+    else void stopKeepAlive();
+  };
+
+  return (
+    <ScrollView
+      contentContainerStyle={styles.body}
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
+    >
+      <Text style={styles.section}>Server</Text>
+      <Text style={styles.label}>Server API URL</Text>
+      <TextInput
+        style={styles.input}
+        value={value}
+        onChangeText={setValue}
+        placeholder="http://192.168.1.20:7891"
+        placeholderTextColor={theme.fgDim}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="url"
+        accessibilityLabel="Server API URL"
+      />
+      <View style={styles.effectiveRow}>
+        <Text style={styles.eyebrow}>Effective now</Text>
+        <Text style={styles.effective} numberOfLines={1}>
+          {effective}
+        </Text>
+      </View>
+
+      <Pressable
+        onPress={() => void save()}
+        accessibilityRole="button"
+        accessibilityLabel="Save server URL"
+        style={({ pressed }) => [styles.save, pressed && styles.pressed]}
+      >
+        <Text style={styles.saveText}>Save</Text>
+      </Pressable>
+
+      <Text style={styles.hint}>
+        Leave empty on the same LAN (auto-uses the Metro host). For remote
+        access — Tailscale, VPN, or a public server — enter its address:
+        http://100.x.x.x:7891 or a MagicDNS name. http:// is added if omitted.
+      </Text>
+
+      <Text style={styles.section}>Terminal</Text>
+
+      <Row label="Font size">
+        <Stepper
+          value={terminalFontSize}
+          min={10}
+          max={24}
+          unit="px"
+          onChange={(v) => setSetting("terminalFontSize", v)}
+        />
+      </Row>
+
+      <View style={styles.field}>
+        <Text style={styles.label}>Background</Text>
+        <View style={styles.swatches}>
+          {TERMINAL_BG_PRESETS.map((color) => {
+            const active = color === terminalBg;
+            return (
+              <Pressable
+                key={color}
+                onPress={() => setSetting("terminalBg", color)}
+                accessibilityRole="button"
+                accessibilityLabel={`Terminal background ${color}`}
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.swatch,
+                  { backgroundColor: color },
+                  active && styles.swatchActive,
+                ]}
+              />
+            );
+          })}
+        </View>
+      </View>
+
+      <Row label="Auto-attach tmux">
+        <Switch
+          value={autoTmux}
+          onValueChange={(v) => setSetting("autoTmux", v)}
+          trackColor={{ false: theme.bgElevated, true: theme.primary }}
+          thumbColor={theme.fg}
+          accessibilityLabel="Auto-attach tmux session"
+        />
+      </Row>
+      <Text style={styles.hint}>
+        Keep a persistent tmux session so reconnecting a terminal doesn't lose
+        running processes.
+      </Text>
+
+      <Text style={styles.section}>Chat</Text>
+
+      <Row label="Font size">
+        <Stepper
+          value={chatFontSize}
+          min={12}
+          max={22}
+          unit="px"
+          onChange={(v) => setSetting("chatFontSize", v)}
+        />
+      </Row>
+
+      <Text style={styles.section}>Notifications</Text>
+
+      <Row label="Session selesai & agent bertanya">
+        <Switch
+          value={notify}
+          onValueChange={(v) => void toggleNotify(v)}
+          trackColor={{ false: theme.bgElevated, true: theme.primary }}
+          thumbColor={theme.fg}
+          accessibilityLabel="Agent notifications"
+        />
+      </Row>
+      <Text style={styles.hint}>
+        Kirim notifikasi saat sesi selesai, atau saat agent bertanya / minta
+        izin.
+      </Text>
+    </ScrollView>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <View style={styles.row}>
+      <Text style={styles.rowLabel}>{label}</Text>
+      {children}
+    </View>
+  );
+}
+
+function Stepper({
+  value,
+  min,
+  max,
+  unit,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  unit?: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <View style={styles.stepper}>
+      <Pressable
+        onPress={() => onChange(Math.max(min, value - 1))}
+        disabled={value <= min}
+        accessibilityRole="button"
+        accessibilityLabel="Decrease"
+        style={[styles.stepBtn, value <= min && styles.disabled]}
+      >
+        <Ionicons name="remove" size={18} color={theme.fg} />
+      </Pressable>
+      <Text style={styles.stepValue}>
+        {value}
+        {unit ? <Text style={styles.stepUnit}>{unit}</Text> : null}
+      </Text>
+      <Pressable
+        onPress={() => onChange(Math.min(max, value + 1))}
+        disabled={value >= max}
+        accessibilityRole="button"
+        accessibilityLabel="Increase"
+        style={[styles.stepBtn, value >= max && styles.disabled]}
+      >
+        <Ionicons name="add" size={18} color={theme.fg} />
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  body: { padding: theme.pad, gap: 12, paddingBottom: 32 },
+  section: {
+    color: theme.accent,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1,
+    textTransform: "uppercase",
+    marginTop: 8,
+  },
+  label: { color: theme.fg, fontWeight: "600" },
+  input: {
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: theme.radius,
+    padding: 12,
+    color: theme.fg,
+    backgroundColor: theme.bgAlt,
+    minHeight: 46,
+  },
+  effectiveRow: { gap: 4 },
+  eyebrow: {
+    color: theme.fgDim,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1,
+    textTransform: "uppercase",
+  },
+  effective: { color: theme.fg, fontFamily: theme.mono, fontSize: 13 },
+  hint: { color: theme.fgDim, fontSize: 12, lineHeight: 18 },
+  save: {
+    backgroundColor: theme.primary,
+    borderRadius: theme.radius,
+    padding: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 48,
+  },
+  saveText: { color: theme.onPrimary, fontWeight: "600" },
+  pressed: { opacity: 0.8 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    minHeight: 48,
+  },
+  rowLabel: { color: theme.fg, fontWeight: "600", flex: 1 },
+  field: { gap: 8 },
+  swatches: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  swatch: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: theme.border,
+  },
+  swatchActive: { borderColor: theme.accent },
+  stepper: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: theme.radius,
+    backgroundColor: theme.bgAlt,
+    padding: 2,
+  },
+  stepBtn: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+  },
+  stepValue: {
+    color: theme.fg,
+    fontSize: 14,
+    fontWeight: "600",
+    minWidth: 44,
+    textAlign: "center",
+  },
+  stepUnit: { color: theme.fgDim, fontSize: 11 },
+  disabled: { opacity: 0.3 },
+});
