@@ -1,0 +1,57 @@
+name: test
+
+on:
+  push:
+    branches:
+      - '*'
+  pull_request:
+    branches:
+      - '*'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.1
+
+      - name: Get npm cache directory
+        id: npm-cache
+        run: |
+          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - name: Setup npm cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.npm-cache.outputs.dir }}
+          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Test release HTTP dependency
+        run: node --test test/undici-security.cjs
+
+      - name: Test controller glob loading
+        run: node --test test/routing-controller-glob.cjs
+
+      - name: Build source
+        run: npm run build
+
+      - name: Run the API test
+        run: |
+          npm run start &
+          sleep 5
+          curl --fail "http://localhost:8000/v1/link-preview/fetch-data.png?url=https://www.youtube.com" --output /dev/null
+          curl --fail "http://localhost:8000/v1/link-preview/fetch-data.json?url=https://www.youtube.com"
+          curl --fail "http://localhost:8000/v1/link-preview/download-image?url=https://www.youtube.com/img/desktop/yt_1200.png" --output /dev/null
+          kill -9 "$(lsof -i:8000 -t)"
