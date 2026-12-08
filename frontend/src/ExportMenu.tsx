@@ -1,0 +1,15 @@
+import {useEffect,useRef,useState} from 'react';
+export type ExportKind='html'|'react'|'tailwind'|'vue'|'svelte'|'next';
+type Kind=ExportKind;
+export const EXPORT_NAMES:Record<ExportKind,string>={html:'HTML / CSS',react:'React project',tailwind:'React + Tailwind',vue:'Vue project',svelte:'Svelte project',next:'Next.js project'};
+export default function ExportMenu({disabled,tailwind,onDownload,onBackup,onOpenOnline}:{disabled:boolean;tailwind:boolean;onDownload:(kind:Kind)=>void;onBackup:()=>void;onOpenOnline?:(kind:Kind)=>void}){
+ const [open,setOpen]=useState(false),[online,setOnline]=useState<Kind>(()=>{try{const saved=localStorage.getItem('sw-online-kind');return saved&&saved in EXPORT_NAMES?saved as Kind:'react';}catch{return 'react';}}),root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null);
+ useEffect(()=>{if(!open)return;function outside(e:PointerEvent){if(!root.current?.contains(e.target as Node))setOpen(false);}function escape(e:KeyboardEvent){if(e.key==='Escape'){setOpen(false);trigger.current?.focus();}}document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);};},[open]);
+ return <div className="export-menu" ref={root}><button className="primary" ref={trigger} aria-expanded={open} aria-controls="export-options" onClick={()=>setOpen(!open)}>Export ↓</button>{open&&<div id="export-options" className="export-options" aria-label="Export options">
+ <strong>Take your work with you</strong>
+ {([['html','↓ HTML / CSS','Static website'],['react','↓ React project','React + TypeScript'],['tailwind','↓ React + Tailwind','React with utility classes'],['vue','↓ Vue project','Vue 3 + TypeScript'],['svelte','↓ Svelte project','Svelte 5 + TypeScript'],['next','↓ Next.js project','Static Next.js site']] as const).map(([kind,label,description])=><button key={kind} aria-label={label} disabled={disabled||(kind==='tailwind'&&!tailwind)} onClick={()=>{onDownload(kind);setOpen(false);trigger.current?.focus();}}>{label}<small>{description}</small></button>)}
+ {onOpenOnline&&<div className="export-online"><span>Open and run online</span><div><select aria-label="Project to open in StackBlitz" value={online} onChange={e=>{const kind=e.target.value as Kind;setOnline(kind);try{localStorage.setItem('sw-online-kind',kind);}catch{/* storage unavailable */}}}>{(Object.keys(EXPORT_NAMES) as Kind[]).map(kind=><option key={kind} value={kind}>{EXPORT_NAMES[kind]}</option>)}</select><button className="export-online-open" disabled={disabled} onClick={()=>{onOpenOnline(online);setOpen(false);trigger.current?.focus();}}>Open in StackBlitz ↗</button></div><small>Runs in a new tab. Nothing is saved to an account.</small></div>}
+ <button aria-label="↓ Project backup" onClick={()=>{onBackup();setOpen(false);trigger.current?.focus();}}>↓ Project backup<small>Reopen and edit in ScreenWeave</small></button>
+ {disabled&&<p>Code downloads become available when the preview is up to date.</p>}
+ </div>}</div>;
+}

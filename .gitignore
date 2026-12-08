@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.pytest_cache/
+data/
+models/
+uploads/
+reports/
+.vercel/
+brag-output/
+Claude outputs/

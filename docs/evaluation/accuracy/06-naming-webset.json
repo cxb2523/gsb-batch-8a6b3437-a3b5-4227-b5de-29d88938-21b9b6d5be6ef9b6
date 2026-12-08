@@ -1,0 +1,155 @@
+{
+  "pages": 60,
+  "iou_threshold": 0.5,
+  "overall": {
+    "precision": 0.938,
+    "recall": 0.939,
+    "f1": 0.938,
+    "truth": 623,
+    "predicted": 624,
+    "found": 595,
+    "correct": 585,
+    "found_recall": 0.955
+  },
+  "per_type": {
+    "text": {
+      "precision": 0.946,
+      "recall": 0.924,
+      "f1": 0.935,
+      "truth": 340,
+      "predicted": 332,
+      "correct": 314
+    },
+    "button": {
+      "precision": 0.972,
+      "recall": 1.0,
+      "f1": 0.986,
+      "truth": 105,
+      "predicted": 108,
+      "correct": 105
+    },
+    "input": {
+      "precision": 0.912,
+      "recall": 1.0,
+      "f1": 0.954,
+      "truth": 73,
+      "predicted": 80,
+      "correct": 73
+    },
+    "container": {
+      "precision": 0.937,
+      "recall": 0.86,
+      "f1": 0.897,
+      "truth": 86,
+      "predicted": 79,
+      "correct": 74
+    },
+    "image": {
+      "precision": 0.76,
+      "recall": 1.0,
+      "f1": 0.864,
+      "truth": 19,
+      "predicted": 25,
+      "correct": 19
+    }
+  },
+  "confusion": {
+    "text": {
+      "text": 314,
+      "button": 0,
+      "input": 0,
+      "container": 0,
+      "image": 0,
+      "missed": 26
+    },
+    "button": {
+      "text": 0,
+      "button": 105,
+      "input": 0,
+      "container": 0,
+      "image": 0,
+      "missed": 0
+    },
+    "input": {
+      "text": 0,
+      "button": 0,
+      "input": 73,
+      "container": 0,
+      "image": 0,
+      "missed": 0
+    },
+    "container": {
+      "text": 0,
+      "button": 3,
+      "input": 7,
+      "container": 74,
+      "image": 0,
+      "missed": 2
+    },
+    "image": {
+      "text": 0,
+      "button": 0,
+      "input": 0,
+      "container": 0,
+      "image": 19,
+      "missed": 0
+    }
+  },
+  "boxes": {
+    "mean_iou": 0.873,
+    "mean_edge_error_px": 1.752
+  },
+  "text": {
+    "label_similarity": 0.989,
+    "font_size_error_px": 0.753,
+    "colour_error_0_255": 5.001,
+    "font_family_correct": 0.432,
+    "font_weight_correct": 0.738
+  },
+  "seconds_per_page": {
+    "median": 1.106,
+    "max": 2.551
+  },
+  "worst_pages": [
+    {
+      "name": "page-024",
+      "truth": 5,
+      "predicted": 10,
+      "found": 4,
+      "correct": 4,
+      "f1": 0.533
+    },
+    {
+      "name": "page-014",
+      "truth": 6,
+      "predicted": 5,
+      "found": 5,
+      "correct": 4,
+      "f1": 0.727
+    },
+    {
+      "name": "page-022",
+      "truth": 7,
+      "predicted": 6,
+      "found": 6,
+      "correct": 5,
+      "f1": 0.769
+    },
+    {
+      "name": "page-045",
+      "truth": 7,
+      "predicted": 6,
+      "found": 6,
+      "correct": 5,
+      "f1": 0.769
+    },
+    {
+      "name": "page-025",
+      "truth": 9,
+      "predicted": 9,
+      "found": 7,
+      "correct": 7,
+      "f1": 0.778
+    }
+  ]
+}
